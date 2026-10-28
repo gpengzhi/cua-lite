@@ -7,6 +7,13 @@ __pycache__/
 cache/
 tmp.sh
 .claude/scheduled_tasks.lock
+# internal/ launchers carry internal endpoints; kept local
+/internal/**/*.sh
+# ...except the credential-free usage example, which is the public entry point
+!/internal/mobile_use/eval_example.sh
+
+# macOS Finder metadata
+.DS_Store
 
 # C extensions
 *.so
