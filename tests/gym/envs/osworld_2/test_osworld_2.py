@@ -12,7 +12,13 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import runpy
+import subprocess
+import sys
+import types
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -21,6 +27,8 @@ from lite.core.messages.final import make_no_tool_call_final_actions
 from lite.core.tools import make_tool_call
 from lite.core.tools.calls import tool_call_arguments, tool_call_name
 from lite.core.tools.results import project_tool_result_text
+from lite.gym.envs.osworld.main import CODE_EXEC_TIMEOUT_S
+from lite.gym.errors import TrueInfraFailure
 
 _PNG_B64 = base64.b64encode(b"screenshot").decode("ascii")
 NO_BACKEND_LEAK_STRINGS = (
@@ -809,6 +817,7 @@ def test_service_env_only_carries_set_knobs():
     assert (
         "GITLAB_PRIVATE_TOKEN" not in m._SERVICE_ENV
     )  # gitlab null by default → dropped (V2's real var name)
+    assert "GUEST_PIP_INDEX_URL" not in m._SERVICE_ENV  # pip_index_url null by default
 
 
 def test_container_name_disjoint_from_v1_and_lite():
@@ -822,3 +831,320 @@ def test_container_name_disjoint_from_v1_and_lite():
     assert "-osworld_2-" in name
     assert "-osworld-" not in name
     assert ".osworld-" not in name
+
+
+def test_container_serves_assets_as_a_file_uri(monkeypatch):
+    """Tasks write some asset names URL-encoded; desktop_env decodes only a file:// base."""
+    from lite.gym.envs.osworld_2 import container as c
+
+    docker_run = Mock()
+    monkeypatch.setattr(c, "allocate_ports", lambda **_: (23000,))
+    monkeypatch.setattr(c.subprocess, "run", Mock())  # the factory's pre-reap
+    monkeypatch.setattr(c, "docker_run_detached", docker_run)
+
+    container = c.OSWorldV2ContainerFactory(
+        qcow2_path="/x.qcow2",
+        task_class_dir="/tc",
+        assets_path="/assets",
+        session_id="s",
+        task_id="001",
+    ).build()
+    for boot_step in ("_register", "_launch_server", "_wait_ready"):
+        monkeypatch.setattr(container, boot_step, Mock())
+    container._start_locked()
+
+    assert docker_run.call_args.kwargs["env"]["OSWORLD_FILE_BASE_URL"] == "file:///assets"
+
+
+@pytest.fixture
+def website(monkeypatch):
+    """Stands in for desktop_env's website module, which the host venv does not have."""
+    module = types.ModuleType("desktop_env.controllers.website")
+    for parent in ("desktop_env", "desktop_env.controllers"):
+        monkeypatch.setitem(sys.modules, parent, types.ModuleType(parent))
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    return module
+
+
+HF_ASSET = "https://huggingface.co/datasets/xlangai/osworld_v2_assets/resolve/main/"
+
+
+@pytest.fixture
+def asset_server(monkeypatch, tmp_path):
+    """The in-container server with a small snapshot: one state-named file, one gold file."""
+    from lite.gym.envs.osworld_2.docker import server
+
+    (tmp_path / "task_1").mkdir()
+    (tmp_path / "task_1/a b.png").write_bytes(b"0123456789")
+    (tmp_path / "task_1/gt.json").write_text("{}")
+    monkeypatch.setattr(server, "_ASSET_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "_served_assets", set())
+    return server
+
+
+def test_local_assets_are_off_by_default():
+    assert "GUEST_LOCAL_ASSETS" not in m._SERVICE_ENV
+
+
+def test_state_rewrite_covers_only_what_the_snapshot_holds(asset_server):
+    other = "https://huggingface.co/datasets/someone/else/resolve/main/x.png"
+    state = {
+        "avatar": HF_ASSET + "task_1/a%20b.png",
+        "body": f'<img src="{HF_ASSET}task_1/a%20b.png">',
+        "gone": HF_ASSET + "task_1/missing.png",
+        "other": other,
+    }
+    assert asset_server._localize_state([state])[0] == {
+        "avatar": "http://localhost:8765/task_1/a%20b.png",
+        "body": '<img src="http://localhost:8765/task_1/a%20b.png">',
+        "gone": HF_ASSET + "task_1/missing.png",
+        "other": other,
+    }
+    assert asset_server._served_assets == {"task_1/a b.png"}
+
+
+def test_asset_server_serves_only_files_a_state_named(asset_server):
+    from starlette.testclient import TestClient
+
+    asset_server._localize_state({"avatar": HF_ASSET + "task_1/a%20b.png"})
+    client = TestClient(asset_server._asset_app)
+
+    assert client.get("/task_1/gt.json").status_code == 404
+    assert client.get("/task_1/").status_code == 404
+    response = client.get("/task_1/a%20b.png", headers={"Range": "bytes=2-4", "Origin": "https://site"})
+    assert (response.status_code, response.content) == (206, b"234")
+    assert response.headers["access-control-allow-origin"] == "*"
+    assert response.headers["content-disposition"].startswith("attachment")
+    # An <img> sends no Origin, and Chrome reuses that cached copy for a later fetch() of the URL.
+    cached = client.get("/task_1/a%20b.png")
+    assert cached.headers["access-control-allow-origin"] == "*"
+    assert client.head("/task_1/a%20b.png").status_code == 200
+
+
+def test_slicer_url_goes_local_only_when_the_tarball_is_on_disk(asset_server, tmp_path):
+    command = ["bash", "-lc", f"SLICER_URL='{asset_server._SLICER_URL}'; wget -qO- \"$SLICER_URL\""]
+
+    assert asset_server._localize_command(command) == command
+    assert asset_server._served_assets == set()
+
+    path = asset_server._SLICER_ASSET
+    (tmp_path / path).parent.mkdir()
+    (tmp_path / path).touch()
+    local = f"http://{asset_server._ASSET_GATEWAY}:{asset_server._ASSET_SERVER_PORT}/{path}"
+    assert f"SLICER_URL='{local}'" in asset_server._localize_command(command)[2]
+    assert asset_server._served_assets == {path}
+
+
+@pytest.mark.parametrize(("socat", "returncode"), [("exit 1", 1), ("sleep 3", 0)])
+def test_asset_forward_fails_unless_socat_stays_up(
+    asset_server, monkeypatch, tmp_path, socat, returncode
+):
+    fake = tmp_path / "socat"
+    fake.write_text(f"#!/bin/sh\n{socat}\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
+
+    # The temp path stands in for the port: pgrep must not find another test's fake socat.
+    script = ["bash", "-c", asset_server._ASSET_FORWARD_SCRIPT, "forward", str(tmp_path), "target"]
+    assert subprocess.run(script, capture_output=True).returncode == returncode
+
+
+def test_state_call_starts_the_forward_only_when_a_url_went_local(
+    asset_server, website, monkeypatch
+):
+    website.prepare_stateful_website_urls = prepare = Mock()
+    forward = Mock()
+    monkeypatch.setattr(asset_server, "_WEBSITE_HOST_SUFFIX", "stack.example")
+    monkeypatch.setattr(asset_server, "_run_guest_reset_script", forward)
+    monkeypatch.setattr(asset_server, "uvicorn", Mock())
+    monkeypatch.setattr(asset_server, "threading", Mock())
+    asset_server._serve_local_assets()
+
+    website.prepare_stateful_website_urls("mailhub", {"a": "no asset"}, cache_dir="c")
+    forward.assert_not_called()
+    prepare.assert_called_with("mailhub", {"a": "no asset"}, cache_dir="c")
+
+    website.prepare_stateful_website_urls("mailhub", {"a": HF_ASSET + "task_1/a%20b.png"})
+    forward.assert_called_once()
+    prepare.assert_called_with("mailhub", {"a": "http://localhost:8765/task_1/a%20b.png"})
+
+
+def test_asset_server_starts_without_a_website_deployment(asset_server, monkeypatch):
+    """The vendored website module raises on import when no suffix is set."""
+    threads = Mock()
+    monkeypatch.setitem(sys.modules, "desktop_env.controllers.website", None)
+    monkeypatch.setattr(asset_server, "_WEBSITE_HOST_SUFFIX", "")
+    monkeypatch.setattr(asset_server, "uvicorn", Mock())
+    monkeypatch.setattr(asset_server, "threading", threads)
+
+    asset_server._serve_local_assets()
+
+    threads.Thread.return_value.start.assert_called_once()
+
+
+def test_instruction_links_get_the_scheme_the_deployment_serves(website, monkeypatch):
+    from lite.gym.envs.osworld_2.docker import server
+
+    website.build_website_url = lambda app: f"http://{app}.stack.example"
+    monkeypatch.setattr(server, "_WEBSITE_HOST_SUFFIX", "stack.example")
+    text = "See `https://stream-view.stack.example/watch/1`, https://stackXexample and https://a.other.example/."
+
+    assert server._links_with_served_scheme(text) == (
+        "See `http://stream-view.stack.example/watch/1`, https://stackXexample and https://a.other.example/."
+    )
+
+
+def test_instruction_links_stay_put_without_a_website_deployment(monkeypatch):
+    from lite.gym.envs.osworld_2.docker import server
+
+    monkeypatch.setattr(server, "_WEBSITE_HOST_SUFFIX", "")
+    assert server._links_with_served_scheme("https://a.b.example/") == "https://a.b.example/"
+
+
+def test_server_puts_the_snapshot_programs_first_on_path(monkeypatch):
+    """Evaluators run ffmpeg and ffprobe in the container, and the image has neither."""
+    from lite.gym.envs.osworld_2.docker import server
+
+    serve = Mock()
+    monkeypatch.setattr("uvicorn.run", serve)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.delenv("GUEST_LOCAL_ASSETS", raising=False)
+
+    runpy.run_path(server.__file__, run_name="__main__")
+
+    assert os.environ["PATH"] == "/assets/installers/bin:/usr/bin"
+    serve.assert_called_once()
+
+
+def test_reset_rpc_leaves_the_vm_boot_room_in_the_reset_budget():
+    assert m._RESET_RPC_TIMEOUT < m.CFG.make_kwargs["reset_timeout"]
+
+
+# ---------------------------------------------------------------------------
+# code_exec — one whole program per call, run on the guest desktop
+# ---------------------------------------------------------------------------
+def test_code_exec_is_shared_v1_surface_not_transport_gated():
+    """v2 declares the SAME env-owned tool v1 does, and with no ``executable``."""
+    assert m.CODE_EXEC_TOOL_NAME == "code_exec"
+    assert "code_exec" in m.OsworldTools.get_tool_names()
+    assert "code_exec" in m._KNOWN_STANDALONE_TOOL_NAMES
+    assert [
+        s["function"]["name"] for s in m.resolve_extra_tools(["code_exec"], tools=m.OsworldTools)
+    ] == ["code_exec"]
+
+
+@pytest.mark.asyncio
+async def test_code_exec_runs_on_guest_and_returns_its_output(monkeypatch):
+    env, calls = _make_env(monkeypatch, extra_tools=["code_exec"])
+
+    def fake_rpc(base, path, body=None, timeout=None):
+        calls.append((path, body or {}))
+        if path == "/code_exec":
+            return {"output": "done\n", "returncode": 0}
+        if path == "/screenshot":
+            return {"screenshot_b64": _PNG_B64}
+        return {"ok": True, "payload": None}
+
+    monkeypatch.setattr(m, "_rpc", fake_rpc)
+    result = await env.step([_tc("code_exec", {"code": "print('done')"}, call_id="call_code")])
+
+    assert [p for p, _ in calls] == ["/code_exec", "/screenshot"]
+    assert calls[0][1] == {"code": "print('done')", "timeout": CODE_EXEC_TIMEOUT_S}
+    assert result.results[0].text == "done"
+    assert result.results[0].metadata == {"returncode": 0, "timed_out": False}
+    assert result.results[0].error is None
+    # A program can drive the GUI, so its own result carries the frame it left
+    # behind -- an explicit result never receives the end-of-step observation.
+    assert result.results[0].images == [b"screenshot"]
+    assert result.info["executed_actions"][0]["call"] == "code_exec.run"
+
+
+@pytest.mark.asyncio
+async def test_code_exec_settles_before_capturing_its_frame(monkeypatch):
+    """The frame after a GUI-driving program is taken AFTER the settle delay."""
+    env, calls = _make_env(monkeypatch, extra_tools=["code_exec"])
+    env._post_action_delay = 2.0
+    slept: list[float] = []
+
+    async def fake_sleep(delay):
+        # The capture must not have happened yet: settle first, then look.
+        assert not any(p == "/screenshot" for p, _ in calls)
+        slept.append(delay)
+
+    monkeypatch.setattr(m.asyncio, "sleep", fake_sleep)
+
+    def fake_rpc(base, path, body=None, timeout=None):
+        calls.append((path, body or {}))
+        if path == "/code_exec":
+            return {"output": "", "returncode": 0}
+        return {"screenshot_b64": _PNG_B64}
+
+    monkeypatch.setattr(m, "_rpc", fake_rpc)
+    result = await env.step([_tc("code_exec", {"code": "print(1)"}, call_id="call_code")])
+
+    assert slept == [2.0]
+    assert [p for p, _ in calls] == ["/code_exec", "/screenshot"]
+    assert result.results[0].images == [b"screenshot"]
+
+
+@pytest.mark.asyncio
+async def test_code_exec_traceback_is_result_text_not_a_leak(monkeypatch):
+    """The traceback is the MODEL's own program failing — text, not an error leak."""
+    env, _ = _make_env(monkeypatch, extra_tools=["code_exec"])
+
+    def fake_rpc(base, path, body=None, timeout=None):
+        if path == "/code_exec":
+            return {"output": "ValueError: boom\n", "returncode": 1}
+        return {"screenshot_b64": _PNG_B64}
+
+    monkeypatch.setattr(m, "_rpc", fake_rpc)
+    result = await env.step([_tc("code_exec", {"code": "raise ValueError('boom')"}, call_id="c")])
+    assert result.results[0].error is None
+    assert result.results[0].text == "ValueError: boom\n[exit 1]"
+
+
+@pytest.mark.asyncio
+async def test_code_exec_with_bad_arguments_costs_only_that_call(monkeypatch):
+    env, calls = _make_env(monkeypatch, extra_tools=["code_exec"])
+    result = await env.step([_tc("code_exec", {"code": ""}, call_id="call_code")])
+    assert not any(p == "/code_exec" for p, _ in calls)
+    assert result.results[0].metadata == {"is_error": True}
+    assert result.results[0].error.startswith(
+        "invalid arguments for code_exec: code_exec.arguments.code"
+    )
+
+
+@pytest.mark.asyncio
+async def test_code_exec_with_an_unknown_outcome_aborts_the_batch_tail(monkeypatch):
+    env, calls = _make_env(monkeypatch, extra_tools=["code_exec"])
+
+    def fake_rpc(base, path, body=None, timeout=None):
+        calls.append((path, body or {}))
+        if path == "/code_exec":
+            raise RuntimeError("osworld_2 server /code_exec → HTTP 500: guest unreachable")
+        return {"screenshot_b64": _PNG_B64}
+
+    monkeypatch.setattr(m, "_rpc", fake_rpc)
+    result = await env.step(
+        [
+            _tc("code_exec", {"code": "print(1)"}, call_id="call_code"),
+            _tc("click", {"coordinate": [10, 10]}, call_id="call_click"),
+        ]
+    )
+    assert not any(p == "/step" for p, _ in calls)
+    assert result.results[0].error.startswith("code_exec failed: the program's result is unknown")
+    _assert_no_backend_leaks(result.results[0].error)
+    assert result.results[0].images == [b"screenshot"]
+    assert "not executed" in result.results[1].error
+
+
+@pytest.mark.asyncio
+async def test_code_exec_on_a_dead_container_raises(monkeypatch):
+    env, _ = _make_env(monkeypatch, extra_tools=["code_exec"])
+
+    def dead_backend(base, path, body=None, timeout=None):
+        raise ConnectionResetError("osworld_2 server /code_exec lost the connection")
+
+    monkeypatch.setattr(m, "_rpc", dead_backend)
+    with pytest.raises(TrueInfraFailure):
+        await env.step([_tc("code_exec", {"code": "print(1)"}, call_id="call_code")])

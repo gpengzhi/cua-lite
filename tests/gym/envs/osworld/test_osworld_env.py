@@ -874,6 +874,33 @@ def test_registration_369_tasks_325_scored():
     assert len(ids) - sum(excl.values()) == 325
 
 
+def test_pip_index_is_off_by_default():
+    assert m._SERVICE_ENV == {}
+
+
+@pytest.mark.asyncio
+async def test_reset_threads_service_env_into_the_container_factory(monkeypatch):
+    """A dropped argument would silently leave the guest on public PyPI."""
+    env, _ = _make_env(monkeypatch)
+    env._container = env._pending = None  # nothing to tear down
+    seen = {}
+
+    class StopAtBuild:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+        def build(self):
+            raise RuntimeError("stop at build")
+
+    monkeypatch.setattr(m, "_ensure_services", lambda _env_id: None)
+    monkeypatch.setattr(m, "OSWorldContainerFactory", StopAtBuild)
+    monkeypatch.setattr(m, "_SERVICE_ENV", {"GUEST_PIP_INDEX_URL": "https://mirror.example/simple"})
+
+    with pytest.raises(RuntimeError, match="stop at build"):
+        await env.reset()
+    assert seen["service_env"] == {"GUEST_PIP_INDEX_URL": "https://mirror.example/simple"}
+
+
 def test_container_name_disjoint_from_v2_and_lite():
     from lite.gym.envs.osworld.container import OSWorldContainerFactory
 
@@ -1034,3 +1061,467 @@ def test_to_pyautogui_rejects_malformed_coordinates(name, args):
 
     with pytest.raises(ValueError, match="arguments could not be interpreted"):
         tp(name, args, _W, _H)
+
+
+# ---------------------------------------------------------------------------
+# code_exec — one whole program per call, run on the guest desktop
+# ---------------------------------------------------------------------------
+def test_code_exec_is_declared_by_the_env_not_gated_by_transport():
+    """``code_exec`` is an env-owned tool: it must resolve WITHOUT ``executable``.
+
+    ``bash`` is the opposite case (granted by the sandbox transport), and the
+    two must not be confused: this env's desktop lives inside a QEMU guest, so
+    there is no ``docker exec`` machine to shell into, but it does own a guest
+    program runner.
+    """
+    names = m.OsworldTools.get_tool_names()
+    assert m.CODE_EXEC_TOOL_NAME == "code_exec"
+    assert "code_exec" in names
+    assert "code_exec" in m._KNOWN_STANDALONE_TOOL_NAMES
+    schema = m.OsworldTools.get_tool_schema("code_exec")
+    params = schema["function"]["parameters"]
+    assert params["required"] == ["code"]
+    assert set(params["properties"]) == {"code", "timeout"}
+    # No ``executable`` argument: declared == wired for an env-owned tool.
+    assert [
+        s["function"]["name"]
+        for s in m.resolve_extra_tools(["code_exec"], tools=m.OsworldTools, env_name="osworld")
+    ] == ["code_exec"]
+
+
+def test_code_exec_result_renders_output_and_status():
+    """The output verbatim, then one status line when the program did not exit 0."""
+
+    def text(output, returncode):
+        payload = {"output": output, "returncode": returncode}
+        return m.code_exec_tool_result("c1", payload, None, timeout_s=300).text
+
+    assert text("hi\n", 0) == "hi"
+    # A traceback is the program's own output, in the order it was written.
+    assert text("hi\nTraceback...\n", 1) == "hi\nTraceback...\n[exit 1]"
+    # Silent success keeps the sibling ``bash`` result's shape: empty text.
+    assert text("", 0) == ""
+    assert text("", 2) == "[exit 2]"
+
+
+def test_code_exec_result_flags_a_timeout_without_the_model_knowing_rc_semantics():
+    result = m.code_exec_tool_result(
+        "c1", {"output": "progress\n", "returncode": 124}, None, timeout_s=300
+    )
+    assert result.metadata == {"returncode": 124, "timed_out": True}
+    assert result.images == []
+    # ``[exit 124]`` alone reads as a program fault, and a model that believes
+    # that re-sends the same program. Name the budget it overran instead.
+    assert result.text == "progress\n[timed out after 300s]"
+
+
+def test_code_exec_executed_action_keeps_a_bounded_program_head():
+    short = m.code_exec_executed_action({"returncode": 0}, "print(1)")
+    assert short == {
+        "call": "code_exec.run",
+        "args": {"returncode": 0, "program_chars": 8, "program": "print(1)"},
+    }
+    big = m.code_exec_executed_action({"returncode": 0}, "x" * 5000)
+    assert len(big["args"]["program"]) == m._EXECUTED_PROGRAM_HEAD + 1
+    assert big["args"]["program"].endswith("…")
+    assert big["args"]["program_chars"] == 5000
+
+
+@pytest.mark.asyncio
+async def test_code_exec_runs_on_guest_and_returns_its_output(monkeypatch):
+    env, calls = _make_env(monkeypatch, extra_tools=["code_exec"])
+
+    def fake_rpc(base, path, body=None, timeout=None):
+        calls.append((path, body or {}))
+        if path == "/code_exec":
+            return {"output": "clicked\n", "returncode": 0}
+        if path == "/screenshot":
+            return {"screenshot_b64": _PNG_B64}
+        return {"ok": True}
+
+    monkeypatch.setattr(m, "_rpc", fake_rpc)
+    result = await env.step(
+        [
+            make_tool_call("code_exec", {"code": "print('clicked')"}, call_id="call_code"),
+        ]
+    )
+
+    assert [p for p, _ in calls] == ["/code_exec", "/screenshot"]
+    assert calls[0][1] == {"code": "print('clicked')", "timeout": m.CODE_EXEC_TIMEOUT_S}
+    assert result.terminated is False
+    assert result.results[0].text == "clicked"
+    assert result.results[0].metadata == {"returncode": 0, "timed_out": False}
+    assert result.results[0].error is None
+    # A program can drive the GUI, so its own result carries the frame it left
+    # behind -- an explicit result never receives the end-of-step observation.
+    assert result.results[0].images == [b"screenshot"]
+    assert result.info["executed_actions"] == [
+        {
+            "call": "code_exec.run",
+            "args": {
+                "returncode": 0,
+                "program_chars": len("print('clicked')"),
+                "program": "print('clicked')",
+            },
+        }
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("arguments", "expected_timeout"),
+    [
+        ({}, m.CODE_EXEC_TIMEOUT_S),
+        ({"timeout": 20}, 20),
+        # Clamped, never rejected: the host owns the ceiling.
+        ({"timeout": 10_000}, m.CODE_EXEC_TIMEOUT_S),
+    ],
+)
+async def test_code_exec_clamps_the_timeout_to_the_ceiling(
+    monkeypatch, arguments, expected_timeout
+):
+    env, calls = _make_env(monkeypatch, extra_tools=["code_exec"])
+
+    def fake_rpc(base, path, body=None, timeout=None):
+        calls.append((path, body or {}))
+        if path == "/code_exec":
+            return {"output": "", "returncode": 0}
+        return {"screenshot_b64": _PNG_B64}
+
+    monkeypatch.setattr(m, "_rpc", fake_rpc)
+    await env.step(
+        [make_tool_call("code_exec", {"code": "print(1)", **arguments}, call_id="call_code")]
+    )
+
+    assert calls[0] == ("/code_exec", {"code": "print(1)", "timeout": expected_timeout})
+
+
+@pytest.mark.asyncio
+async def test_code_exec_settles_before_capturing_its_frame(monkeypatch):
+    """The frame after a GUI-driving program is taken AFTER the settle delay."""
+    env, calls = _make_env(monkeypatch, extra_tools=["code_exec"])
+    env._post_action_delay = 2.0
+    slept: list[float] = []
+
+    async def fake_sleep(delay):
+        # The capture must not have happened yet: settle first, then look.
+        assert not any(p == "/screenshot" for p, _ in calls)
+        slept.append(delay)
+
+    monkeypatch.setattr(m.asyncio, "sleep", fake_sleep)
+
+    def fake_rpc(base, path, body=None, timeout=None):
+        calls.append((path, body or {}))
+        if path == "/code_exec":
+            return {"output": "", "returncode": 0}
+        return {"screenshot_b64": _PNG_B64}
+
+    monkeypatch.setattr(m, "_rpc", fake_rpc)
+    result = await env.step(
+        [
+            make_tool_call("code_exec", {"code": "print(1)"}, call_id="call_code"),
+        ]
+    )
+
+    assert slept == [2.0]
+    assert [p for p, _ in calls] == ["/code_exec", "/screenshot"]
+    assert result.results[0].images == [b"screenshot"]
+
+
+@pytest.mark.asyncio
+async def test_code_exec_without_result_call_id_still_captures_one_frame(monkeypatch):
+    """An internal call with no model call id still owes the turn its frame."""
+    env, calls = _make_env(monkeypatch, extra_tools=["code_exec"])
+
+    def fake_rpc(base, path, body=None, timeout=None):
+        calls.append((path, body or {}))
+        if path == "/code_exec":
+            return {"output": "", "returncode": 0}
+        return {"screenshot_b64": _PNG_B64}
+
+    monkeypatch.setattr(m, "_rpc", fake_rpc)
+    result = await env.step([make_tool_call("code_exec", {"code": "print(1)"})])
+
+    # Exactly one capture: the arm's own, not the arm's plus the end-of-step fill.
+    # With no model call id the turn gets the frame as an unpaired observation.
+    assert [p for p, _ in calls] == ["/code_exec", "/screenshot"]
+    assert [r.tool_call_id for r in result.results] == [None]
+    assert result.results[0].images == [b"screenshot"]
+
+
+@pytest.mark.asyncio
+async def test_code_exec_failure_is_a_normal_result_not_a_fault(monkeypatch):
+    """A traceback is the program's OUTPUT; the model must see it as text."""
+    env, _ = _make_env(monkeypatch, extra_tools=["code_exec"])
+
+    def fake_rpc(base, path, body=None, timeout=None):
+        if path == "/code_exec":
+            return {"output": "Traceback...\nValueError: boom\n", "returncode": 1}
+        return {"screenshot_b64": _PNG_B64}
+
+    monkeypatch.setattr(m, "_rpc", fake_rpc)
+    result = await env.step(
+        [
+            make_tool_call("code_exec", {"code": "raise ValueError('boom')"}, call_id="call_code"),
+        ]
+    )
+
+    assert result.results[0].error is None
+    assert result.results[0].text == "Traceback...\nValueError: boom\n[exit 1]"
+    assert result.results[0].metadata == {"returncode": 1, "timed_out": False}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ({}, "code_exec.arguments.code is required"),
+        ({"code": ""}, "code_exec.arguments.code"),
+        ({"code": 123}, "code_exec.arguments.code must be a string"),
+        ({"code": "x", "timeout": "soon"}, "code_exec.arguments.timeout must be a number"),
+        ({"code": "x", "timeout": True}, "code_exec.arguments.timeout must be a number"),
+        ({"code": "x", "timeout": 0.5}, "code_exec.arguments.timeout"),
+        ({"code": "x", "language": "py"}, "code_exec.arguments do not match its tool schema"),
+    ],
+)
+async def test_code_exec_with_bad_arguments_costs_only_that_call(monkeypatch, arguments, message):
+    """Ingress checks the arguments against the schema; the guest never sees them."""
+    env, calls = _make_env(monkeypatch, extra_tools=["code_exec"])
+    result = await env.step([make_tool_call("code_exec", arguments, call_id="call_code")])
+
+    assert not any(p == "/code_exec" for p, _ in calls)
+    assert result.results[0].error.startswith("invalid arguments for code_exec: ")
+    assert message in result.results[0].error
+    assert result.results[0].metadata == {"is_error": True}
+
+
+@pytest.mark.asyncio
+async def test_code_exec_with_an_unknown_outcome_aborts_the_batch_tail(monkeypatch):
+    """The guest did not report, so the program may have run: say so, show the screen."""
+    env, calls = _make_env(monkeypatch, extra_tools=["code_exec"])
+
+    def fake_rpc(base, path, body=None, timeout=None):
+        calls.append((path, body or {}))
+        if path == "/code_exec":
+            raise RuntimeError("osworld server /code_exec → HTTP 500: guest unreachable")
+        return {"screenshot_b64": _PNG_B64}
+
+    monkeypatch.setattr(m, "_rpc", fake_rpc)
+    result = await env.step(
+        [
+            make_tool_call("code_exec", {"code": "print(1)"}, call_id="call_code"),
+            make_tool_call("click", {"coordinate": [10, 10]}, call_id="call_click"),
+        ]
+    )
+
+    assert [p for p, _ in calls] == ["/code_exec", "/screenshot"]
+    assert result.results[0].error == (
+        "code_exec failed: the program's result is unknown and it may have partly run; "
+        "check the current state before retrying\n"
+        "batch aborted: the 1 later action was not executed; "
+        "a batch stops at the first rejected action"
+    )
+    assert result.results[0].images == [b"screenshot"]
+    assert "not executed" in result.results[1].error
+
+
+@pytest.mark.asyncio
+async def test_code_exec_on_a_dead_container_raises(monkeypatch):
+    """A refused or reset connection means the container is gone, as in the pyautogui arm."""
+    env, _ = _make_env(monkeypatch, extra_tools=["code_exec"])
+
+    def dead_backend(base, path, body=None, timeout=None):
+        raise ConnectionResetError("osworld server /code_exec lost the connection")
+
+    monkeypatch.setattr(m, "_rpc", dead_backend)
+    with pytest.raises(TrueInfraFailure):
+        await env.step([make_tool_call("code_exec", {"code": "print(1)"}, call_id="call_code")])
+
+
+# ---------------------------------------------------------------------------
+# docker/server.py — the guest-side program runner (unit, no container)
+# ---------------------------------------------------------------------------
+def _guest_server():
+    """Load ``osworld/docker/server.py`` without its runtime deps.
+
+    The module imports fastapi/pydantic at top level but no ``desktop_env``
+    (that is created per ``/reset``), so it imports cleanly on a host venv.
+    """
+    import importlib.util
+
+    path = _REPO_ROOT / "lite/gym/envs/osworld/docker/server.py"
+    spec = importlib.util.spec_from_file_location("_osworld_guest_server", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_exec_script_runs_unbuffered_under_the_timeout():
+    """``-u``: a killed process never flushes, so buffered output would die with it."""
+    script, _ = _guest_server()._exec_script("print(1)", 30)
+    assert 'timeout -k 5 30 python3 -u "$base.prog" > "$base.out" 2>&1' in script
+
+
+def test_exec_script_truncation_keeps_the_head_and_marks_the_cut():
+    """A cut stream must not swallow the caller's own leading framing."""
+    server = _guest_server()
+    script, _ = server._exec_script("print(1)", 30)
+    assert "head -c" in script
+    assert "tail -c" not in script
+    assert server._TRUNCATION_MARKER in script
+
+
+def test_exec_script_cleans_up_even_when_the_program_is_killed():
+    """No ``rm`` in the tail: a SIGKILLed program never reaches it."""
+    script, _ = _guest_server()._exec_script("print(1)", 30)
+    assert "trap 'rm -f" in script
+    assert not script.rstrip().endswith('rm -f "$base.prog" "$base.out"')
+
+
+def _guest_answer(status_code, payload):
+    """A guest Flask response carrying ``payload`` as its JSON body."""
+    return Mock(status_code=status_code, text=json.dumps(payload), **{"json.return_value": payload})
+
+
+def _fake_guest(monkeypatch, server, *, run, read):
+    """Answer the runner's two guest requests; return the posted ``(url, body)`` pairs.
+
+    ``token_hex`` is pinned so the envelope path is known up front.
+    """
+    posts = []
+
+    def fake_post(url, **kwargs):
+        posts.append((url, kwargs["json"]))
+        return run if url.endswith("/run_bash_script") else read
+
+    monkeypatch.setattr(server.secrets, "token_hex", lambda _nbytes: "abc")
+    monkeypatch.setattr("requests.post", fake_post)
+    return posts
+
+
+def test_guest_program_result_comes_from_the_envelope_not_the_route(monkeypatch):
+    """v1's guest route answers 500 AFTER running the script; the envelope holds the result."""
+    server = _guest_server()
+    name_error = "Failed to execute script: name '_append_event' is not defined"
+    envelope = "0 " + base64.b64encode(b"hi\n").decode() + "\n"
+    posts = _fake_guest(
+        monkeypatch,
+        server,
+        run=_guest_answer(500, {"output": name_error, "returncode": -1}),
+        read=_guest_answer(200, {"output": envelope, "error": "", "returncode": 0}),
+    )
+
+    assert server._run_guest_program("print('hi')", 30) == {"returncode": 0, "output": "hi\n"}
+    (run_url, run_body), (read_url, read_body) = posts
+    assert run_url.endswith("/run_bash_script")
+    assert "base=/tmp/lite_code_exec_abc\n" in run_body["script"]
+    assert '> "$base.env"' in run_body["script"]
+    # The read takes back exactly the file this call's script wrote, and removes it.
+    assert read_url.endswith("/execute")
+    assert read_body == {
+        "command": [
+            "bash",
+            "-c",
+            "cat /tmp/lite_code_exec_abc.env && rm -f /tmp/lite_code_exec_abc.env",
+        ]
+    }
+
+
+def test_guest_program_without_an_envelope_raises_with_the_route_answer(monkeypatch):
+    """No envelope means the script never finished: the run route's answer is the diagnostic."""
+    server = _guest_server()
+    _fake_guest(
+        monkeypatch,
+        server,
+        run=_guest_answer(500, {"output": "Script execution timed out after 40 seconds"}),
+        read=_guest_answer(200, {"output": "", "error": "cat: no such file", "returncode": 1}),
+    )
+
+    with pytest.raises(RuntimeError, match="left no result.*returned 500.*timed out after 40"):
+        server._run_guest_program("print(1)", 30)
+
+
+def _run_guest_script(server, program, timeout):
+    """Run the runner's script the way the guest route does, then read its envelope back."""
+    script, envelope_path = server._exec_script(program, timeout)
+    subprocess.run(
+        ["/bin/bash", "-c", script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=60,
+    )
+    envelope = Path(envelope_path)
+    result = server._parse_exec_envelope(envelope.read_text())
+    envelope.unlink()
+    assert not list(envelope.parent.glob(f"{envelope.stem}*")), "temp files left behind"
+    return result
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the runner needs GNU coreutils timeout")
+@pytest.mark.parametrize(
+    ("program", "timeout", "expected"),
+    [
+        (
+            "import sys; print('out'); print('err', file=sys.stderr); print('out2')",
+            30,
+            {"returncode": 0, "output": "out\nerr\nout2\n"},
+        ),
+        ("raise SystemExit(3)", 30, {"returncode": 3, "output": ""}),
+        # What a killed program printed before its budget ran out survives.
+        (
+            "import time; print('progress'); time.sleep(30)",
+            1,
+            {"returncode": 124, "output": "progress\n"},
+        ),
+        # Ignoring SIGTERM only buys the kill grace; it is still a timeout.
+        (
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('stubborn'); time.sleep(30)",
+            1,
+            {"returncode": 124, "output": "stubborn\n"},
+        ),
+    ],
+)
+def test_guest_runner_reports_what_the_program_did(program, timeout, expected):
+    assert _run_guest_script(_guest_server(), program, timeout) == expected
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the runner needs GNU coreutils timeout")
+def test_guest_runner_cuts_oversized_output_at_the_head():
+    server = _guest_server()
+    limit = server._OUTPUT_LIMIT_BYTES
+    assert _run_guest_script(server, "print('x' * 200_000)", 30) == {
+        "returncode": 0,
+        "output": "x" * limit + "\n" + server._TRUNCATION_MARKER + "\n",
+    }
+
+
+def test_v1_and_v2_guest_runners_stay_byte_identical():
+    """The two images serve the same tool; their runners must not drift."""
+    v1 = (_REPO_ROOT / "lite/gym/envs/osworld/docker/server.py").read_text()
+    v2 = (_REPO_ROOT / "lite/gym/envs/osworld_2/docker/server.py").read_text()
+
+    def runner(text):
+        return text[
+            text.index("# ── guest-side program runner") : text.index('@app.get("/healthz")')
+        ]
+
+    assert runner(v1) == runner(v2)
+
+
+def test_v1_and_v2_reset_guest_sections_stay_byte_identical():
+    """The two images share one grow and one pip config; neither may drift."""
+    v1 = (_REPO_ROOT / "lite/gym/envs/osworld/docker/server.py").read_text()
+    v2 = (_REPO_ROOT / "lite/gym/envs/osworld_2/docker/server.py").read_text()
+
+    def sections(text):
+        return text[
+            text.index("# ── boot-time guest root expansion") : text.index(
+                "# ── guest-side program runner"
+            )
+        ]
+
+    assert "# ── reset-time guest pip index" in sections(v1)
+    assert sections(v1) == sections(v2)

@@ -41,7 +41,8 @@ from lite.core.metadata import LiteCUAMetadata
 from lite.core.tools.action_space.geometry import strict_norm_to_pixel
 from lite.core.tools.extra_tools import LiteFinishToolSet, make_report_infeasible_tool
 from lite.core.tools.calls import RuntimeEnvAction
-from lite.core.tools.schemas import BaseTools
+from lite.core.tools.results import LiteToolResult, make_tool_result
+from lite.core.tools.schemas import BaseTools, make_tool_schema
 from lite.gym.base import LiteBaseEnv
 from lite.gym.container import spawn_background_destroy
 from lite.gym.envs.osworld.container import OSWorldContainer, OSWorldContainerFactory
@@ -64,6 +65,7 @@ from lite.gym.utils.config.identity import EnvIdentity
 from lite.gym.utils.feedback.errors import (
     append_feedback,
     MODEL_ACTION_ERROR_TYPES,
+    ModelVisibleErrorDetail,
     ToolErrorFeedback,
     error_only_feedback,
     record_batch_abort,
@@ -106,6 +108,10 @@ _BOOT_TO = float(CFG.server_kwargs["boot_timeout"])
 _SCREEN_W = CFG.server_kwargs["screen_width"]
 _SCREEN_H = CFG.server_kwargs["screen_height"]
 _MAX_WORKERS = CFG.server_kwargs["max_workers"]
+_PIP_INDEX_URL = CFG.server_kwargs["pip_index_url"]
+
+# Env vars threaded into EACH container (only the set ones); docker/server.py reads them.
+_SERVICE_ENV = {"GUEST_PIP_INDEX_URL": _PIP_INDEX_URL} if _PIP_INDEX_URL else {}
 
 _CLIENT_PASSWORD = "password"   # v1 image sudo password (passed to the in-container server)
 
@@ -126,18 +132,111 @@ atexit.register(lambda: _EXECUTOR.shutdown(wait=False, cancel_futures=True))
 
 
 # ---------------------------------------------------------------------------
-# Extra tools (report_infeasible) — opt-in, off by default. PUBLIC: part of this
-# module's v1/v2-shared surface (osworld_2 imports it; see `to_pyautogui` below).
+# Extra tools (report_infeasible, code_exec) — opt-in, off by default. PUBLIC:
+# part of this module's v1/v2-shared surface (osworld_2 imports it; see
+# `to_pyautogui` below).
 # ---------------------------------------------------------------------------
+#: The code-execution tool: one WHOLE Python program per call, run inside the
+#: guest VM on the desktop the agent is looking at. Unlike ``bash`` (a
+#: persistent shell the sandbox transport provides to container-desktop envs),
+#: this tool carries an entire program, so one call can drive the GUI, run shell
+#: commands, branch on their output, and verify state without a round-trip per
+#: keystroke. Declared by the env, not gated by ``executable``, because the
+#: guest-side runner is part of this env's own transport
+#: (``docker/server.py:/code_exec``).
+#:
+#: The env's half of the contract is exactly "run this source, report its
+#: output". It injects no names and imposes no coordinate space: those are a
+#: calling bridge's contract with its own model, and a bridge that wants them
+#: prepends its own prelude to the program it sends.
+CODE_EXEC_TOOL_NAME = "code_exec"
+
+#: Wall-clock ceiling for ONE program inside the guest, matching the reference
+#: harness's per-call budget. The host enforces it: the tool's ``timeout`` argument
+#: can only lower it.
+CODE_EXEC_TIMEOUT_S = 300.0
+
+#: Host wait over a program's own timeout before the RPC is abandoned. The waits
+#: nest OUTWARD — the program's own ``timeout``, the guest wrapper (+10s,
+#: ``docker/server.py``), the in-container request (+20s), then this (+30s) — so
+#: every inner layer answers before the outer one gives up and the model sees the
+#: program's report instead of a cut connection.
+#:
+#: That wait is not the whole step: a terminating step still owes ``/evaluate`` its
+#: own ``_EVAL_RPC_TIMEOUT`` afterwards, so ``make_kwargs.step_timeout`` covers
+#: ``300 + 30 + 180`` plus the settle and the frame (540s, the yaml value). That
+#: budget is for ONE long program per step.
+CODE_EXEC_RPC_GRACE_S = 30.0
+
+#: What the model is told when a program's fate is unknown. It may have run in
+#: part, so a blind retry could apply its effects twice.
+CODE_EXEC_UNKNOWN_RESULT = ModelVisibleErrorDetail(
+    "the program's result is unknown and it may have partly run; "
+    "check the current state before retrying"
+)
+
+#: Exit status the guest runner reports for a program it killed at its budget.
+_CODE_EXEC_TIMEOUT_RC = 124
+
+#: How much of the program the ``executed_actions`` trace keeps. The record is a
+#: trajectory artifact, not a transport, so the head is enough to identify the run
+#: while ``program_chars`` keeps the true size visible.
+_EXECUTED_PROGRAM_HEAD = 2000
+
+
 class OsworldTools(BaseTools):
-    """What osworld declares beyond the GUI surface: ``report_infeasible``.
+    """What osworld declares beyond the GUI surface: ``report_infeasible`` and
+    ``code_exec``.
 
     PUBLIC: part of this module's v1/v2-shared surface (osworld_2 declares the
     same set; see ``to_pyautogui`` below).
+
+    The ``code_exec`` schema is written here rather than in ``lite/core/tools``
+    because it is not a shared Lite contract: no other env family carries a
+    guest-side program runner, and its text describes THIS transport. It promises
+    NO helper names and NO coordinate space; those belong to a calling bridge's
+    prelude.
     """
 
     _SCHEMAS: ClassVar[dict[str, dict[str, Any]]] = {
         "report_infeasible": make_report_infeasible_tool(),
+        CODE_EXEC_TOOL_NAME: make_tool_schema(
+            CODE_EXEC_TOOL_NAME,
+            description=(
+                "Run one Python program on the desktop you are controlling. The program "
+                "runs on that desktop's own machine — the one whose screen you see, not a "
+                "remote sandbox — so it reaches that filesystem and drives that display. "
+                "Use it for any multi-step sequence: clicking through a dialog, typing "
+                "into a form, running shell commands, then checking the result before "
+                "deciding what to do next. It is a plain program with the standard "
+                "library available and nothing pre-bound; its output and any traceback "
+                "come back as the tool result. Each call "
+                "is a FRESH process: variables and imports do not survive to the next "
+                "call, but files, application state, and background processes do."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "code": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": (
+                            "The complete Python program, run top-to-bottom in one "
+                            "process. Print what you need to see."
+                        ),
+                    },
+                    "timeout": {
+                        "type": "number",
+                        "minimum": 1,
+                        "description": (
+                            "Optional wall-clock ceiling in seconds for this program. "
+                            f"Defaults to {int(CODE_EXEC_TIMEOUT_S)} and is clamped to it."
+                        ),
+                    },
+                },
+                "required": ["code"],
+            },
+        ),
     }
 
 
@@ -152,6 +251,63 @@ def _rpc(base_url: str, path: str, body: dict | None = None, timeout: float = _S
     """Thin label/timeout binding over the shared JSON RPC — the two
     osworld envs carried byte-identical copies of this client)."""
     return json_rpc(base_url, path, body, timeout=timeout, label="osworld")
+
+
+def code_exec_tool_result(
+    result_call_id: str,
+    payload: dict[str, Any],
+    frame: bytes | None,
+    *,
+    timeout_s: float,
+) -> LiteToolResult:
+    """Build the per-call result for one guest program (v1 and v2 both call this).
+
+    Shared because the SHAPE is the contract a calling bridge reads. The text is
+    the program's output verbatim, plus one status line when it did not exit 0:
+    ``[exit N]``, matching the sibling ``bash`` result, or ``[timed out after Ns]``,
+    because ``[exit 124]`` reads as "your program failed" and a model that believes
+    that re-sends the same program. ``returncode`` and ``timed_out`` in metadata tell
+    a bridge whether that line is there. A silent success yields ``""``.
+
+    The frame the program left behind lands here because an explicit result is
+    returned verbatim and never receives the end-of-step observation.
+    """
+    returncode = payload["returncode"]
+    timed_out = returncode == _CODE_EXEC_TIMEOUT_RC
+    lines = [payload["output"].rstrip("\n")]
+    if timed_out:
+        lines.append(f"[timed out after {int(timeout_s)}s]")
+    elif returncode != 0:
+        lines.append(f"[exit {returncode}]")
+    return make_tool_result(
+        tool_call_id=result_call_id,
+        text="\n".join(line for line in lines if line),
+        metadata={"returncode": returncode, "timed_out": timed_out},
+        images=[frame] if frame is not None else None,
+    )
+
+
+def code_exec_executed_action(payload: dict[str, Any], program: str) -> LiteExecutedAction:
+    """The action-trace record for one guest program (v1 and v2 both use this).
+
+    The program rides HEAD-TRUNCATED: it is unbounded (the reference harness's
+    programs reach tens of thousands of characters) while its head is what
+    identifies the run in a trajectory. ``program_chars`` keeps the true size next
+    to the excerpt, and the program itself is carried at all for the same reason
+    the sibling ``bash`` record carries the command it ran.
+    """
+    return {
+        "call": "code_exec.run",
+        "args": {
+            "returncode": payload["returncode"],
+            "program_chars": len(program),
+            "program": (
+                program
+                if len(program) <= _EXECUTED_PROGRAM_HEAD
+                else program[:_EXECUTED_PROGRAM_HEAD] + "…"
+            ),
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -296,9 +452,9 @@ class OSWorldEnv(LiteBaseEnv, EnvServerResource):
         factory = OSWorldContainerFactory(
             qcow2_path=_QCOW2, image=_IMAGE, ram_size=_RAM, cpu_cores=_CPU, disk_size=_DISK,
             boot_timeout=_BOOT_TO, screen_width=_SCREEN_W, screen_height=_SCREEN_H,
-            client_password=_CLIENT_PASSWORD, session_id=identity.session_id,
-            token_hash=identity.token_hash, server_port=identity.server_port,
-            task_id=self._config.task_id,
+            client_password=_CLIENT_PASSWORD, service_env=_SERVICE_ENV,
+            session_id=identity.session_id, token_hash=identity.token_hash,
+            server_port=identity.server_port, task_id=self._config.task_id,
         )
         build_cf = _EXECUTOR.submit(factory.build)
         self._pending_cf_future = build_cf
@@ -352,6 +508,10 @@ class OSWorldEnv(LiteBaseEnv, EnvServerResource):
         stop_reason: str | None = None
         executed: list[LiteExecutedAction] = []
         action_errors: dict[str, ToolErrorFeedback] = dict(ingress_errors)
+        #: Per-call results the GUEST produced (``code_exec`` output). Carried
+        #: beside ``action_errors`` into ``build_tool_results_from_decisions``:
+        #: a program's output is a normal tool result, not a fault.
+        code_exec_results: dict[str, LiteToolResult] = {}
         base = self._container.base_url if self._container is not None else None
         # One frame PER EXECUTED ACTION, in action order (the contract the agent
         # layer consumes). Filled inside the loop below.
@@ -429,6 +589,60 @@ class OSWorldEnv(LiteBaseEnv, EnvServerResource):
                 if action.get("call_id"):
                     terminal_call_ids.add(action["call_id"])
                 break
+
+            if name == CODE_EXEC_TOOL_NAME:
+                # One whole program per call, on the desktop the model is looking
+                # at. Ingress already checked the arguments against the schema.
+                # Dispatched BEFORE the GUI path: ``to_pyautogui`` has no
+                # translation for ``code_exec``, so the fallthrough would answer
+                # it as an unsupported action.
+                timeout = min(args.get("timeout", CODE_EXEC_TIMEOUT_S), CODE_EXEC_TIMEOUT_S)
+                try:
+                    payload = await loop.run_in_executor(
+                        _EXECUTOR,
+                        _rpc,
+                        base,
+                        "/code_exec",
+                        {"code": args["code"], "timeout": timeout},
+                        timeout + CODE_EXEC_RPC_GRACE_S,
+                    )
+                except (ConnectionResetError, ConnectionRefusedError) as e:
+                    # The CONTAINER is gone, and the VM with it. Same policy as the
+                    # pyautogui arm: the model cannot cause this, and degrading it
+                    # to feedback would train it against a dead desktop.
+                    raise TrueInfraFailure(
+                        f"osworld backend failed during {name}: {e}"
+                    ) from e
+                except Exception as e:
+                    # The container is up but the program's fate is unknown: the
+                    # guest route failed or stopped answering, possibly because an
+                    # earlier program killed it. That stays model-visible, since
+                    # retrying the trajectory would hide a fault the model can
+                    # cause. Abort the tail rather than let later actions run
+                    # against a state nobody observed. The error carries the
+                    # step's frames; the screen after this failure is among them
+                    # only when no earlier action in the step captured a frame.
+                    record_tool_execution_error(
+                        action_errors, result_call_id, CODE_EXEC_UNKNOWN_RESULT,
+                        action_name=name,
+                    )
+                    executed.append({"call": "noop", "args": {"name": name, "reason": str(e)}})
+                    record_batch_abort(action_errors, result_call_id, actions[index + 1:])
+                    break
+                # A program can click, type, and launch windows, so the screen it
+                # leaves behind needs the same settle the pyautogui arm waits for
+                # before the frame that answers this call is taken.
+                if self._post_action_delay > 0:
+                    await asyncio.sleep(self._post_action_delay)
+                frame = await capture_frame()
+                if frame is not None:
+                    step_screenshots.append(frame)
+                if result_call_id:
+                    code_exec_results[result_call_id] = code_exec_tool_result(
+                        result_call_id, payload, frame, timeout_s=timeout
+                    )
+                executed.append(code_exec_executed_action(payload, args["code"]))
+                continue
 
             invalid_action = invalid_action_message(action, metadata.valid_actions)
             if invalid_action:
@@ -545,6 +759,7 @@ class OSWorldEnv(LiteBaseEnv, EnvServerResource):
             images=step_screenshots,
             text=None,
             feedback=action_errors,
+            explicit_results=code_exec_results,
         )
 
     async def close(self) -> None:

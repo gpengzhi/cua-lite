@@ -50,14 +50,26 @@ from lite.core.messages.final import (
 from lite.core.metadata import LiteCUAMetadata
 from lite.core.tools.extra_tools import LiteFinishToolSet
 from lite.core.tools.calls import RuntimeEnvAction
+from lite.core.tools.results import LiteToolResult
 from lite.core.tools.schemas import BaseTools
 from lite.gym.base import LiteBaseEnv
 
-# Reuse v1's action translation + report_infeasible tool set VERBATIM — pure functions (no
-# `desktop_env`): the LiteDesktop→pyautogui verbs don't change v1↔v2, single source of
-# truth. These three are v1's PUBLIC v1/v2-shared surface (no private reach across envs).
+# Reuse v1's action translation, tool set, and code_exec helpers VERBATIM — pure
+# functions (no `desktop_env`): the LiteDesktop→pyautogui verbs and the code_exec
+# contract don't change v1↔v2, single source of truth. These are v1's PUBLIC
+# v1/v2-shared surface (no private reach across envs).
 # (This import also registers v1 `osworld`, which is harmless.)
-from lite.gym.envs.osworld.main import OsworldTools, reap_pending_build, to_pyautogui
+from lite.gym.envs.osworld.main import (
+    CODE_EXEC_RPC_GRACE_S,
+    CODE_EXEC_TIMEOUT_S,
+    CODE_EXEC_TOOL_NAME,
+    CODE_EXEC_UNKNOWN_RESULT,
+    OsworldTools,
+    code_exec_executed_action,
+    code_exec_tool_result,
+    reap_pending_build,
+    to_pyautogui,
+)
 from lite.gym.envs.osworld_2.container import OSWorldV2Container, OSWorldV2ContainerFactory
 from lite.gym.errors import TrueInfraFailure, EnvDepsMissingError
 from lite.gym.registry import register, registry
@@ -118,6 +130,8 @@ _BOOT_TO = float(CFG.server_kwargs["boot_timeout"])
 _SCREEN_W = CFG.server_kwargs["screen_width"]
 _SCREEN_H = CFG.server_kwargs["screen_height"]
 _MAX_WORKERS = CFG.server_kwargs["max_workers"]
+_PIP_INDEX_URL = CFG.server_kwargs["pip_index_url"]
+_LOCAL_ASSETS = CFG.server_kwargs["local_assets"]
 # V2 service knobs — drive exclude_reason.
 _WEBSITE_SUFFIX = CFG.server_kwargs["website_host_suffix"]
 _GITLAB_URL = CFG.server_kwargs["gitlab_url"]
@@ -143,6 +157,8 @@ _SERVICE_ENV = {k: v for k, v in {
     "OPENAI_API_KEY": os.environ.get("OPENAI_API_KEY"),
     "OPENAI_BASE_URL": os.environ.get("OPENAI_BASE_URL"),
     "OSWORLD_EVAL_MODEL_NAME": _EVAL_MODEL,
+    "GUEST_PIP_INDEX_URL": _PIP_INDEX_URL,     # docker/server.py writes it to the guest pip config
+    "GUEST_LOCAL_ASSETS": "1" if _LOCAL_ASSETS else None,  # docker/server.py serves them
 }.items() if v}
 
 # V2 image sudo password — passed to the in-container server (not used host-side).
@@ -169,7 +185,10 @@ _INSTALL = "uv run --no-sync bash lite/gym/envs/osworld_2/scripts/install.sh"
 _PROVISION_ASSETS = "uv run --no-sync bash lite/gym/envs/osworld_2/scripts/provision_assets.sh"
 
 # RPC timeouts (blocking HTTP to the in-container eval server).
-_RESET_RPC_TIMEOUT = 300.0   # /reset runs the task's setup (downloads, launch commands)
+# /reset runs the task's setup (downloads, apt installs). make_kwargs.reset_timeout (600 s) also
+# pays for the VM boot, so this leaves the boot 60 s. After a slower boot, reset_timeout cuts off
+# a stuck setup before this RPC can report it.
+_RESET_RPC_TIMEOUT = 540.0
 _STEP_RPC_TIMEOUT = 180.0
 _EVAL_RPC_TIMEOUT = 180.0
 
@@ -255,7 +274,7 @@ def _check_assets() -> None:
     """The gated asset snapshot must be present and match the pinned release.
 
     Without it, asset() lookups fall back to the public minimal repo, 404, and the
-    nested retries blow the 300 s reset RPC timeout."""
+    nested retries blow the reset RPC timeout."""
     p = Path(_ASSETS_DIR)
     stamp = p / ".assets_revision"
     try:
@@ -479,6 +498,10 @@ class OSWorldV2Env(LiteBaseEnv, EnvServerResource):
         stop_reason: str | None = None
         executed: list[LiteExecutedAction] = []
         action_errors: dict[str, ToolErrorFeedback] = dict(ingress_errors)
+        #: Per-call results the GUEST produced (``code_exec`` output). Carried
+        #: beside ``action_errors`` into ``build_tool_results_from_decisions``:
+        #: a program's output is a normal tool result, not a fault.
+        code_exec_results: dict[str, LiteToolResult] = {}
         base = self._container.base_url if self._container is not None else None
         # One frame PER EXECUTED ACTION, in action order (the contract the agent
         # layer consumes). Filled inside the loop below.
@@ -557,6 +580,60 @@ class OSWorldV2Env(LiteBaseEnv, EnvServerResource):
                 if action.get("call_id"):
                     terminal_call_ids.add(action["call_id"])
                 break
+
+            if name == CODE_EXEC_TOOL_NAME:
+                # One whole program per call, on the desktop the model is looking
+                # at. Ingress already checked the arguments against the schema.
+                # Dispatched BEFORE the GUI path: ``to_pyautogui`` has no
+                # translation for ``code_exec``, so the fallthrough would answer
+                # it as an unsupported action.
+                timeout = min(args.get("timeout", CODE_EXEC_TIMEOUT_S), CODE_EXEC_TIMEOUT_S)
+                try:
+                    payload = await loop.run_in_executor(
+                        _EXECUTOR,
+                        _rpc,
+                        base,
+                        "/code_exec",
+                        {"code": args["code"], "timeout": timeout},
+                        timeout + CODE_EXEC_RPC_GRACE_S,
+                    )
+                except (ConnectionResetError, ConnectionRefusedError) as e:
+                    # The CONTAINER is gone, and the VM with it. Same policy as the
+                    # pyautogui arm: the model cannot cause this, and degrading it
+                    # to feedback would train it against a dead desktop.
+                    raise TrueInfraFailure(
+                        f"osworld_2 backend failed during {name}: {e}"
+                    ) from e
+                except Exception as e:
+                    # The container is up but the program's fate is unknown: the
+                    # guest route failed or stopped answering, possibly because an
+                    # earlier program killed it. That stays model-visible, since
+                    # retrying the trajectory would hide a fault the model can
+                    # cause. Abort the tail rather than let later actions run
+                    # against a state nobody observed. The error carries the
+                    # step's frames; the screen after this failure is among them
+                    # only when no earlier action in the step captured a frame.
+                    record_tool_execution_error(
+                        action_errors, result_call_id, CODE_EXEC_UNKNOWN_RESULT,
+                        action_name=name,
+                    )
+                    executed.append({"call": "noop", "args": {"name": name, "reason": str(e)}})
+                    record_batch_abort(action_errors, result_call_id, actions[index + 1:])
+                    break
+                # A program can click, type, and launch windows, so the screen it
+                # leaves behind needs the same settle the pyautogui arm waits for
+                # before the frame that answers this call is taken.
+                if self._post_action_delay > 0:
+                    await asyncio.sleep(self._post_action_delay)
+                frame = await capture_frame()
+                if frame is not None:
+                    step_screenshots.append(frame)
+                if result_call_id:
+                    code_exec_results[result_call_id] = code_exec_tool_result(
+                        result_call_id, payload, frame, timeout_s=timeout
+                    )
+                executed.append(code_exec_executed_action(payload, args["code"]))
+                continue
 
             invalid_action = invalid_action_message(action, metadata.valid_actions)
             if invalid_action:
@@ -674,6 +751,7 @@ class OSWorldV2Env(LiteBaseEnv, EnvServerResource):
             images=step_screenshots,
             text=None,
             feedback=action_errors,
+            explicit_results=code_exec_results,
         )
 
     async def close(self) -> None:

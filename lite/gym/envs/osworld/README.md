@@ -2,7 +2,7 @@
 
 `--env-id` `osworld`
 
-CUA-Lite wrapper for the official [OSWorld](https://github.com/xlang-ai/OSWorld) benchmark (NeurIPS 2024). 369 real-world desktop tasks across 10 apps (eval-only), via `gym.make("osworld@<task_id>")` with `LiteDesktopActionSpace`. Each trajectory runs on a locally-managed VM-in-Docker container (the derived `cua-lite/osworld` image, `FROM happysixd/osworld-docker`; QEMU/KVM booting `Ubuntu.qcow2`) scored by OSWorld's **native evaluators** (strict upstream reproduction). For the lightweight GNOME-container variant see [`lite.osworld`](/lite/gym/envs/lite/osworld/README.md). See [docs/envs.md](/docs/envs.md) for the env contract.
+CUA-Lite wrapper for the official [OSWorld](https://github.com/xlang-ai/OSWorld) benchmark (NeurIPS 2024). 369 real-world desktop tasks across 10 apps (eval-only), via `gym.make("osworld@<task_id>")` with `LiteDesktopActionSpace`. Each trajectory runs on a locally-managed VM-in-Docker container (the derived `cua-lite/osworld` image, `FROM happysixd/osworld-docker`; QEMU/KVM booting `Ubuntu.qcow2`) scored by OSWorld's **native evaluators** (strict upstream reproduction). One deliberate deviation: every `/reset` grows the guest root partition from 29.5 GiB to 49.5 GiB before task setup, which upstream v1 never does, so scores from before this change come from a different environment. A failed grow fails the reset. A second deviation is opt-in: with `server_kwargs.pip_index_url` set (unset by default), every `/reset` also points the guest's pip at that index, so scores with and without it come from different environments. For the lightweight GNOME-container variant see [`lite.osworld`](/lite/gym/envs/lite/osworld/README.md). See [docs/envs.md](/docs/envs.md) for the env contract.
 
 > **Eval-in-container.** OSWorld's runtime and evaluators are baked into the `cua-lite/osworld` image, so the host only needs the CUA-Lite package plus Docker/KVM. `install.sh` builds the image and provisions the VM disk.
 
@@ -84,6 +84,41 @@ asyncio.run(main())
 
 Tunable defaults live in [`configs/default.yaml`](/lite/gym/envs/osworld/configs/default.yaml) — `env_kwargs` (per-instance), `server_kwargs` (deployment settings), and `make_kwargs`, read via `env_config.load`. Swap the whole file with `OSWORLD_CONFIG=<abs-path | name-under-configs/>`. See [the env config contract](/docs/envs.md).
 
+**Guest pip index (opt-in).** `server_kwargs.pip_index_url` is for networks where public
+PyPI is too slow for task setup, whose commands get 120s by default. When set, every
+`/reset` writes it to the desktop user's pip config before task setup, so `pip` run as that
+user, in task setup and in `code_exec`, uses that index unless a command passes its own
+`--index-url`. A failed write fails the reset. Left unset, the guest's pip stays on public
+PyPI, as upstream.
+
+**`code_exec` (opt-in).** `env_kwargs.extra_tools: ["code_exec"]` adds a tool that runs
+ONE whole Python program per call **inside the guest VM**, on the desktop the agent is
+looking at — the machine whose screen it sees, so the program reaches that filesystem and
+drives that display. A single program can click through a dialog, run a shell command, and
+check the result without a round-trip per keystroke. The tool result is the program's
+output, stdout and stderr interleaved as written, so a traceback is part of that output and
+not a tool error. `returncode` and `timed_out` travel in the result's metadata, and the
+screen the program left behind comes back with it after the usual settle delay. Each call
+is a fresh `python3` process from the guest shell's `PATH`: variables do not survive, but
+files, app state, and background processes do.
+
+The per-call ceiling is 300s, matching the reference harness; the `timeout` argument can
+only lower it. A program that overruns reports `[timed out after Ns]` after whatever it
+printed first, and the host waits at most 330s for it. The 540s step budget covers one
+such program plus the terminating step's own `/evaluate`. Output over 128 KiB keeps its
+first 128 KiB and is marked as cut. The `executed_actions` trace keeps the program's first
+2000 characters beside its true size.
+
+The runner injects **nothing**: no helper names, no `pyautogui` patch, no coordinate
+space. Which names a program can use is the calling agent harness's contract with its own
+model, so a harness that wants `bash()` sugar or normalized coordinates prepends its own
+prelude to the program it sends. `code_exec` itself only runs source and reports output.
+
+This is not the platform `bash` tool: that one is a persistent `docker exec` shell into a
+container desktop, which a VM-backed env cannot reach (the shell would land on the VM
+wrapper, not the guest). `code_exec` is this env's own equivalent, served by the guest's
+`/run_bash_script` route through `docker/server.py:/code_exec`.
+
 ## Available Tasks
 
 ```python
@@ -140,11 +175,13 @@ Key knobs (see [Configuration](#configuration) for the file + override):
 
 | Setting | `default.yaml` key | Default |
 |---------|--------------------|---------|
-| VM RAM / CPU / disk | `server_kwargs.ram_size` / `cpu_cores` / `disk_size` | 4G / 4 / 32G (OSWorld upstream) |
+| VM RAM / CPU | `server_kwargs.ram_size` / `cpu_cores` | 4G / 4 (OSWorld upstream) |
+| Data disk image (not attached to the guest) | `server_kwargs.disk_size` | 32G (OSWorld upstream) |
 | Boot timeout (guest `:5000` ready) | `server_kwargs.boot_timeout` | 300 s |
-| Reset / step timeout | `make_kwargs.reset_timeout` / `step_timeout` | 600 s / 180 s |
+| Reset / step timeout | `make_kwargs.reset_timeout` / `step_timeout` | 600 s / 540 s |
 | Screen size (VM-fixed, not resizable) | `server_kwargs.screen_width` / `screen_height` | 1920×1080 |
 | Spawn image | `server_kwargs.image` | `cua-lite/osworld` (derived, built by install.sh) |
+| Guest pip index (opt-in) | `server_kwargs.pip_index_url` | unset (public PyPI, as upstream) |
 
 **Image build:** `install.sh` builds or adopts the derived `cua-lite/osworld` image from [`docker/`](/lite/gym/envs/osworld/docker/). Use `install.sh status` for image and resource diagnostics, and `install.sh rebuild` after image-time source edits.
 

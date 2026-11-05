@@ -19,7 +19,9 @@ env_var_prefix: OSWORLD_2
 
 # Env-wide make defaults, applied via registry.set_env_make_kwargs.
 make_kwargs:
-  step_timeout: 180.0        # per-step cap; v2 evaluators are as heavy as v1's (+ any website/GitLab round-trips)
+  step_timeout: 540.0        # per-step cap; v2 evaluators are as heavy as v1's (+ any website/GitLab round-trips),
+                             # a `code_exec` program may run 300s (+30s RPC grace) and the terminating
+                             # step still owes /evaluate its own 180s.
   reset_timeout: 600.0       # slow VM cold boot (framework default; explicit for the QEMU boot)
   loop_detect_terminal_status: success  # loop detection should evaluate state, not submit OSWorld FAIL
 
@@ -28,17 +30,21 @@ env_kwargs:                  # per-instance OSWorldV2Env defaults (overridable p
                              # V2 is much harder than v1 → far longer trajectories (Claude run uses 500, GLM 150).
                              # NOT v1's 30. Overridable per rollout via scripts/configs/gpt/default/osworld_2.yaml.
   post_action_delay: 2.0     # single per-action delay (OSWorld's internal pause is suppressed with pause=0)
-  extra_tools: []            # opt-in; available: report_infeasible, response, terminate; off by default
+  extra_tools: []            # opt-in; available: report_infeasible, code_exec, response,
+                             # terminate. code_exec runs one Python program per call on the
+                             # guest desktop (nothing injected); off by default.
 
 server_kwargs:               # per-deployment container/infra config (deploy-time only)
   image: "cua-lite/osworld_2:latest"               # DERIVED image (FROM happysixd/osworld-docker + V2 desktop_env + docker/server.py), BUILT by install.sh
   qcow2_path: ".cache/osworld-v2-ubuntu-x86.qcow2" # V2 gated qcow2 (relative → <env>/.cache/); provisioned by install.sh
   ram_size: "4G"             # -e RAM_SIZE — OSWorld upstream VM spec (provider default)
   cpu_cores: "4"             # -e CPU_CORES
-  disk_size: "32G"           # -e DISK_SIZE; volume tasks are EXCLUDED + volume_size deferred to None server-side
+  disk_size: "32G"           # -e DISK_SIZE; sizes a data disk QEMU never attaches, so NOT the guest's disk (docker/server.py grows its root); volume tasks are EXCLUDED + volume_size deferred to None server-side
   boot_timeout: 300          # guest-server readiness deadline (poll :5000/screenshot), seconds
   screen_width: 1920         # VM-locked (qcow2 native size, not resizable) — per-deploy infra, NOT env_kwargs
   screen_height: 1080
+  pip_index_url: null        # -e GUEST_PIP_INDEX_URL; index for pip run as the guest desktop user (task setup, code_exec). null → public PyPI, as upstream; setting it changes the environment (see README)
+  local_assets: false       # -e GUEST_LOCAL_ASSETS; serve website state's huggingface.co files and the Slicer installer from the asset snapshot, for guests that cannot reach them. false → as upstream; true changes the environment (see README)
   max_workers: 256           # osworld_2-exec ThreadPoolExecutor size (~128 concurrent VMs × 2 blocking calls)
   # V2-only per-task service gating (per-deploy infra → server_kwargs; drives exclude_reason).
   # NOTE: env_config.load only surfaces env_kwargs/server_kwargs/make_kwargs — a top-level

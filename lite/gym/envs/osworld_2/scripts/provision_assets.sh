@@ -3,10 +3,10 @@
 #
 # Downloads the complete xlangai/osworld_v2_assets_gated set pinned by data/release.json
 # into <env>/.cache/assets/ and stamps .assets_revision (required by the _check_assets gate
-# in main.py; the container mounts the dir :ro at /assets with OSWORLD_FILE_BASE_URL=/assets).
+# in main.py; the container mounts the dir :ro at /assets with OSWORLD_FILE_BASE_URL=file:///assets).
 # An interrupted download of the same pin resumes on re-run instead of starting over.
 # The public xlangai/osworld_v2_assets repo is only a minimal subset — this release's assets
-# 404 there and the nested retries blow the 300 s reset RPC timeout.
+# 404 there and the nested retries blow the reset RPC timeout.
 #
 # SEPARATE from install.sh on purpose: install.sh is an image-freshness hash input
 # (image_spec.py), and this host-only download must not re-stale built images.

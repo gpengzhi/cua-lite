@@ -129,7 +129,9 @@ class OSWorldV2Container(LiteContainerBase):
                 "TASK_CLASS_DIR": "/task_class",
                 # asset() lookups read the mounted snapshot, not the image default (the
                 # public xlangai/osworld_v2_assets repo — a minimal subset missing this release).
-                "OSWORLD_FILE_BASE_URL": "/assets",
+                # A file:// URI, not a plain path: tasks write some asset names URL-encoded,
+                # and desktop_env decodes them only in this form.
+                "OSWORLD_FILE_BASE_URL": "file:///assets",
                 "SERVER_PORT": str(_CPORT_API),
                 # Avoid qemu-docker falling back to usermode networking (guest
                 # unreachable at 20.20.20.21, no port forwarding) when host inotify

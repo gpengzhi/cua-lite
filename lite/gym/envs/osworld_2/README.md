@@ -2,7 +2,7 @@
 
 `--env-id` `osworld_2`
 
-CUA-Lite wrapper for the official [OSWorld 2.0](https://github.com/xlang-ai/OSWorld) benchmark (release `osworld-v2-2026.06.24`). 108 capability-graded desktop tasks (ids `001`–`108`, eval-only), via `gym.make("osworld_2@<id>")` with `LiteDesktopActionSpace`. Each trajectory runs on a locally-managed VM-in-Docker container (the derived `cua-lite/osworld_2` image, `FROM happysixd/osworld-docker`; QEMU/KVM booting the gated **v2** `osworld-v2-ubuntu-x86.qcow2`) scored by OSWorld's **native evaluators** (strict upstream reproduction).
+CUA-Lite wrapper for the official [OSWorld 2.0](https://github.com/xlang-ai/OSWorld) benchmark (release `osworld-v2-2026.06.24`). 108 capability-graded desktop tasks (ids `001`–`108`, eval-only), via `gym.make("osworld_2@<id>")` with `LiteDesktopActionSpace`. Each trajectory runs on a locally-managed VM-in-Docker container (the derived `cua-lite/osworld_2` image, `FROM happysixd/osworld-docker`; QEMU/KVM booting the gated **v2** `osworld-v2-ubuntu-x86.qcow2`) scored by OSWorld's **native evaluators** (strict upstream reproduction). One deliberate deviation: every `/reset` grows the guest root partition from 29.5 GiB to 49.5 GiB before task setup, where upstream grows it only for tasks that set `volume_size`, so scores from before this change come from a different environment. A failed grow fails the reset. A second deviation is opt-in: with `server_kwargs.pip_index_url` set (unset by default), every `/reset` also points the guest's pip at that index, so scores with and without it come from different environments. A third follows from the deployment: task instructions link to website apps over the scheme the stack answers on, so an http-only stack changes those prompts. `server_kwargs.local_assets` is a fourth, also off by default (see [Configuration](#configuration)).
 
 OSWorld-V2 uses the same VM-in-Docker runtime shape as [`osworld`](/lite/gym/envs/osworld/README.md) v1. Its tasks come from gated Hugging Face task classes and may return structured evaluator scores. See [docs/envs.md](/docs/envs.md) for the env contract.
 
@@ -89,6 +89,53 @@ reach the service:
 
 **Stateful-website tasks** (39 tagged via `others['website']==True`; ~31 net scored when enabled) need the companion website service. With the default hosted suffix, tasks are isolated per session and can be rolled out concurrently.
 
+**Guest pip index (opt-in).** `server_kwargs.pip_index_url` is for networks where public
+PyPI is too slow for task setup, whose commands get 120s by default. When set, every
+`/reset` writes it to the desktop user's pip config before task setup, so `pip` run as that
+user, in task setup and in `code_exec`, uses that index unless a command passes its own
+`--index-url`. A failed write fails the reset. Left unset, the guest's pip stays on public
+PyPI, as upstream.
+
+**Local assets (opt-in).** `server_kwargs.local_assets` is for guests that cannot reach
+huggingface.co or download from the public internet in time. When true, `/reset` rewrites the
+website-state URLs into `xlangai/osworld_v2_assets` whose file the snapshot holds to
+`http://localhost:8765/...`, and `socat` on the guest forwards that port to a file server in the
+container that serves only the files a state names. A forward that fails to start fails the
+reset. State a task writes on its own and HF links to other repos stay as written, so tasks 026,
+039 and 098 can still point the guest at huggingface.co. Tasks 105 and 106 get 3D Slicer from the
+same server when `Slicer-5.6.2-linux-amd64.tar.gz` is under `.cache/assets/installers/`. You
+download that file once yourself, and again after provisioning a new asset pin, which clears
+`.cache/assets/`. Left false, both come from the public internet, as upstream. Setting it changes
+the environment, so scores with and without it must not be pooled.
+
+**Evaluator programs.** Some evaluators run `ffmpeg` and `ffprobe` inside the container, and the
+image has neither. A missing program does not raise, so task 056 then scores at most 0.19 and task
+084 at most 0.92. Put static builds of both in `.cache/assets/installers/bin/`, which the
+in-container server puts first on `PATH`. You download them once yourself, and again after
+provisioning a new asset pin, which clears `.cache/assets/`.
+
+**`code_exec` (opt-in).** `env_kwargs.extra_tools: ["code_exec"]` adds a tool that runs
+ONE whole Python program per call **inside the v2 guest VM**, on the desktop the agent is
+looking at. It is the same env-owned tool v1 declares (shared via
+`lite.gym.envs.osworld.main`): the program reaches the guest filesystem and drives the
+guest display. The tool result is the program's output, stdout and stderr interleaved as
+written, so a traceback is part of that output and not a tool error; `returncode` and
+`timed_out` travel in the result's metadata, and the screen the program left behind comes
+back with it after the usual settle delay. Each call is a fresh `python3` process from the
+guest shell's `PATH`; files, app state, and background processes persist. The per-call
+ceiling is 300s and the `timeout` argument can only lower it: a program that overruns
+reports `[timed out after Ns]` after whatever it printed first, and the host waits at most
+330s for it. The 540s step budget covers one such program plus the terminating step's own
+`/evaluate`. Output over 128 KiB keeps its first 128 KiB and is marked as cut. The
+`executed_actions` trace keeps the program's first 2000 characters beside its true size.
+
+The runner injects **nothing** — no helper names, no `pyautogui` patch, no coordinate
+space. That vocabulary belongs to the calling harness's contract with its own model.
+
+This is not the platform `bash` tool (a persistent `docker exec` shell into a container
+desktop, which a VM-backed env cannot reach). `code_exec` is served by the guest's
+`/run_bash_script` route through `docker/server.py:/code_exec`.
+
 ## Available Tasks
 
 ```python
@@ -123,7 +170,7 @@ lite/gym/envs/osworld_2/
 └── .cache/            # (gitignored) osworld-v2-ubuntu-x86.qcow2 + task_class/task_*.py + assets/ (gated snapshot) + evaluator goldens
 ```
 
-Runtime and evaluator code live inside the Docker image. The host creates one VM-backed container per trajectory, sends actions to it, and receives screenshots/rewards back through the env API. `install.sh status` is the quickest way to check the image, KVM/TUN access, qcow2, task classes, and service scan. Each container bind-mounts the asset snapshot at `/assets` with `OSWORLD_FILE_BASE_URL=/assets`, so `asset(...)` lookups (setup downloads, evaluator gold files) stay local.
+Runtime and evaluator code live inside the Docker image. The host creates one VM-backed container per trajectory, sends actions to it, and receives screenshots/rewards back through the env API. `install.sh status` is the quickest way to check the image, KVM/TUN access, qcow2, task classes, and service scan. Each container bind-mounts the asset snapshot at `/assets` with `OSWORLD_FILE_BASE_URL=file:///assets`, so `asset(...)` lookups (setup downloads, evaluator gold files) stay local.
 
 **References:** [OSWorld paper](https://arxiv.org/abs/2404.07972) · [xlang-ai/OSWorld](https://github.com/xlang-ai/OSWorld)
 

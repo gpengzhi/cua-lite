@@ -77,6 +77,7 @@ class OSWorldContainer(LiteContainerBase):
     screen_width: int = 1920
     screen_height: int = 1080
     client_password: str = "password"
+    service_env: dict[str, str] = field(default_factory=dict)  # GUEST_PIP_INDEX_URL → server.py
     _ports_owned: tuple[int, ...] = field(default=(), repr=False)
 
     rm_label: ClassVar[str] = "osworld"
@@ -115,6 +116,7 @@ class OSWorldContainer(LiteContainerBase):
                 # Avoid qemu-docker falling back to user networking when host
                 # inotify limits prevent dnsmasq from watching resolv.conf.
                 "DNSMASQ_OPTS": "--no-resolv --no-poll",
+                **self.service_env,
             },
             volumes=(
                 f"{self.qcow2_path}:/System.qcow2:ro",
@@ -194,6 +196,7 @@ class OSWorldContainerFactory:
     screen_width: int = 1920
     screen_height: int = 1080
     client_password: str = "password"
+    service_env: dict[str, str] = field(default_factory=dict)   # GUEST_PIP_INDEX_URL → container
     session_id: str | None = None
     token_hash: str | None = None
     server_port: int | None = None
@@ -221,5 +224,6 @@ class OSWorldContainerFactory:
             ram_size=self.ram_size, cpu_cores=self.cpu_cores, disk_size=self.disk_size,
             boot_timeout=self.boot_timeout, screen_width=self.screen_width,
             screen_height=self.screen_height, client_password=self.client_password,
+            service_env=self.service_env,
             _ports_owned=(api_port,),
         )
