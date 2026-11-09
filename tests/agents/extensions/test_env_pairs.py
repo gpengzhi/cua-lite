@@ -354,8 +354,9 @@ def test_valid_actions_empty_keeps_exactly_one_terminal_channel(rel, model_id) -
 
 # Every shipped row whose ``env_kwargs.extra_tools`` names a canonical GUI
 # action. These are the non-canonical action surfaces: browsergym's bid tools
-# (``click(bid)`` / ``scroll(delta_x, delta_y)``) and webvoyager's SoM tools
-# (``click(index)`` / ``scroll(down, pages)``). Frozen because the collision has
+# (``click(bid)`` / ``scroll(delta_x, delta_y)``), webvoyager's SoM tools
+# (``click(index)`` / ``scroll(down, pages)``), and webarena_verified's element
+# tools (``click(target)`` / ``scroll(direction)`` / ``wait()``). Frozen because the collision has
 # two consequences a new row must be forced to think about:
 #   1. the adapter must route the extra, not the GUI action (tested above);
 #   2. publish validation must remain schema-aware, so ``click(index=...)`` is
@@ -373,6 +374,7 @@ _KNOWN_ACTION_NAMED_EXTRA_TOOL_ROWS = {
     "qwen3_8/default/browsergym.visualwebarena/som.yaml",
     "qwen3_8/default/browsergym.webarena/som.yaml",
     "qwen3_8/default/browsergym.webarena/text_only.yaml",
+    "qwen3_8/default/webarena_verified/dom.yaml",
     "qwen3_8/default/webharbor.webvoyager/som.yaml",
     "qwen3_vl/default/browsergym.miniwob/text_only.yaml",
     "qwen3_vl/default/browsergym.visualwebarena/mixed.yaml",

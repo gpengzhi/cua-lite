@@ -229,6 +229,7 @@ those knobs and may reject them.
 | | **webharbor.webvoyager** | [WebVoyager](https://github.com/MinorJerry/WebVoyager) tasks over WebHarbor self-hosted mirrors. 15 websites, coord + SoM action modes. | 643 ([readme](/lite/gym/envs/webharbor/webvoyager/README.md)) | 1280×720 default — configurable via `env_kwargs.viewport` |
 | | **online_mind2web** | [Online-Mind2Web](https://github.com/OSU-NLP-Group/Online-Mind2Web) real-world web tasks across diverse domains. VLM judge (`o4-mini`). | 300 ([readme](/lite/gym/envs/online_mind2web/README.md)) | 1280×720 default — configurable via `env_kwargs.viewport` |
 | | **captcha** | In-browser CAPTCHA challenges — 8 categories (text OCR, slider, rotation, icon-select, arithmetic, 3×3 image-grid, drag-match, carousel). Playwright/Flask, no Docker. | 603 (297 eval + 10 train + 296 test) ([readme](/lite/gym/envs/captcha/README.md)) | 1920×1080 — controllable |
+| | **webarena_verified** | [WebArena-Verified](https://github.com/ServiceNow/webarena-verified) re-audited WebArena tasks, scored by the official deterministic grader. Sites run outside CUA-Lite. | 812 ([readme](/lite/gym/envs/webarena_verified/README.md)) | 1920×1080 default (`dom` config: 960×1350) — configurable via `env_kwargs.display_resolution` / `device_scale_factor` |
 | | **browsergym.miniwob** | [MiniWoB++](https://github.com/ServiceNow/BrowserGym) web tasks. | 125 ([readme](/lite/gym/envs/browsergym/README.md)) | 498×321 — **fixed** (task screenshot-pixel viewport) |
 | | **browsergym.webarena** | [WebArena](https://github.com/ServiceNow/BrowserGym) real-world web tasks. Docker services + `WA_*` env vars. | 812 ([readme](/lite/gym/envs/browsergym/README.md)) | 1280×720 — **fixed** (task viewport) |
 | | **browsergym.visualwebarena** | [VisualWebArena](https://github.com/ServiceNow/BrowserGym) multimodal web tasks. Docker services + `VWA_*` env vars. | 910 ([readme](/lite/gym/envs/browsergym/README.md)) | 1280×720 — **fixed** (task viewport) |
@@ -278,6 +279,7 @@ Use the env README linked in the table below for the exact command.
 | [webharbor.webvoyager](/lite/gym/envs/webharbor/webvoyager/README.md) | `cua-lite/webharbor.webvoyager:latest` image; `OPENAI_API_KEY` for scored runs unless `skip_eval=True` |
 | [online_mind2web](/lite/gym/envs/online_mind2web/README.md) | `cua-lite/online_mind2web:latest` image (built by `install.sh`); `OPENAI_API_KEY` for VLM judge unless `skip_eval=True` |
 | [captcha](/lite/gym/envs/captcha/README.md) | host Python deps, Playwright Chromium/system deps, and CAPTCHA assets; each episode starts its scoped Flask server + Chromium |
+| [webarena_verified](/lite/gym/envs/webarena_verified/README.md) | the WebArena-Verified sites (started by `install.sh`; about 280 GB of wikipedia and map data), the `webarena-verified` CLI in a venv of its own (`server_kwargs.grader_bin`), Playwright Chromium, and a catalog from `scripts/build_tasks.py` |
 | [browsergym](/lite/gym/envs/browsergym/README.md) | run `install.sh <benchmark>` for each benchmark; installs host BrowserGym/Playwright deps; WebArena / VisualWebArena need Docker services and `OPENAI_API_KEY` |
 | [lite.demo](/lite/gym/envs/lite/demo/README.md) | no env-local scripts; uses the shared `cua-lite/sandbox.linux:latest` image from the sandbox installer |
 | [lite.osworld](/lite/gym/envs/lite/osworld/README.md) | `cua-lite/lite.osworld:latest` image + host deps + pinned catalogs/assets |
@@ -563,6 +565,7 @@ Empty = file does not exist (no stubs).
 | `webgym` | ✓ | ✓ | — | — | container image plus host judge deps; install builds the OmniBoxes image |
 | `webharbor.webvoyager` | ✓ | ✓ | — | — | container-only; includes WebHarbor mirrors |
 | `online_mind2web` | ✓ | ✓ | — | — | container-only; install builds the Playwright browser image |
+| `webarena_verified` | ✓ | — | — | — | sites run outside CUA-Lite; `install.sh` loads the images, fills the map volumes and starts, recreates or removes the site containers; `scripts/build_tasks.py` builds the task catalog |
 | `browsergym` | ✓ | ✓ | ✓ | ✓ | all take a `<benchmark>` arg |
 | `mobilegym` | ✓ | ✓ | — | — | container-only; install builds the Node+Playwright image |
 | `lite.osworld` | ✓ | — | — | ✓ | installs deps + builds image |

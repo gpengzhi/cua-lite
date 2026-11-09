@@ -1,0 +1,26 @@
+# Qwen3.8 rollout eval on WebArena-Verified (812 tasks, official grader).
+# OSWorld-style harness: the unchanged qwen3_8 computer_use system prompt and the
+# full GUI enum (env valid_actions: null), screenshots at 1920x1080 in [0,1000]
+# coordinates. The task text is the official WebArena-Verified per-site prompt;
+# the env scores the final response JSON with `webarena-verified eval-tasks`.
+#
+# Thinking is off by default for Qwen3.8 (factory pin); opt in with
+#   --agent-kwargs '{"enable_thinking": true}'
+#
+# Sibling: dom.yaml (element-index surface of our in-house WebArena-Verified agent script).
+
+agent_id: "qwen3_8"
+agent_kwargs:
+  sampling_kwargs:  # only honored by rollout.py; RL sets sampling via the trainer (--rollout-temperature/--eval-temperature)
+    temperature: 0.0
+
+env_id: "webarena_verified"
+env_kwargs:
+  # Browser chrome is not in the screenshot (page-only capture), so URL / tab
+  # changes go through the nav + tab tools; the step result text lists open tabs.
+  # The final response JSON arrives as a no-tool-call reply or call_user(text)
+  # (-> response). `terminate` stays enabled because it is how Qwen3.8 stops
+  # (without it the model loops on screenshot after finishing); it carries no
+  # text, so the env answers the first bare terminate with a request for the
+  # response JSON and only a second terminate ends the episode unanswered.
+  extra_tools: ["goto", "back", "forward", "new_tab", "switch_tab", "close_tab", "response", "terminate"]

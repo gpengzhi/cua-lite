@@ -27,6 +27,7 @@ _CURSOR_CONFIGS = (
     "lite/gym/envs/cua/sandbox/configs/default.yaml",
     "lite/gym/envs/online_mind2web/configs/default.yaml",
     "lite/gym/envs/waa/configs/default.yaml",
+    "lite/gym/envs/webarena_verified/configs/default.yaml",
     "lite/gym/envs/webgym/configs/default.yaml",
     "lite/gym/envs/webharbor/webvoyager/configs/default.yaml",
 )

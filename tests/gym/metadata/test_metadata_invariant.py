@@ -304,6 +304,7 @@ def test_registered_metadata_matches_constructed_env(env_id):
         "webharbor.webvoyager",
         "waa",
         "captcha",
+        "webarena_verified",
     ],
 )
 def test_resolved_valid_actions_excludes_finish_nav_and_app_tools(env_id):
@@ -372,6 +373,10 @@ def test_finish_tools_resolve_only_from_env_extra_tools(env_id, extra_tools):
         ("webgym", ["goto", "back", "response", "terminate"]),
         ("online_mind2web", ["goto", "back", "forward", "response"]),
         ("webharbor.webvoyager", ["back", "response"]),
+        ("webarena_verified", ["goto", "back", "forward", "new_tab", "switch_tab", "close_tab",
+                               "response", "terminate"]),
+        ("webarena_verified", ["click", "fill", "select_option", "hover", "scroll", "wait",
+                               "goto", "back", "switch_tab", "response"]),
     ],
 )
 def test_web_extra_tools_resolve_from_env_kwargs_without_polluting_valid_actions(

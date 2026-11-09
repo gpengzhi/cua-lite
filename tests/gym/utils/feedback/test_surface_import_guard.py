@@ -86,6 +86,7 @@ _DEFAULT_STANDALONE_FEEDBACK_ADOPTERS = {
     "lite/gym/envs/osworld/main.py",
     "lite/gym/envs/osworld_2/main.py",
     "lite/gym/envs/waa/main.py",
+    "lite/gym/envs/webarena_verified/main.py",
     "lite/gym/envs/webharbor/webvoyager/main.py",
     "lite/gym/sandbox/base.py",
 }

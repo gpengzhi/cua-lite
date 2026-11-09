@@ -195,6 +195,14 @@ GOLDEN: dict[str, dict] = {
         live_ids=False,
         reap=True,
     ),
+    "webarena_verified": dict(
+        family=BackendFamily.REMOTE,
+        has_svc=True,
+        ensure=False,
+        health=True,
+        live_ids=False,
+        reap=False,
+    ),
 }
 
 

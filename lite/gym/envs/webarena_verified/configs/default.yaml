@@ -1,0 +1,50 @@
+# webarena_verified registration defaults. Read at import by env_config.load(ENV_DIR).
+# Override the whole config at startup with WEBARENA_VERIFIED_CONFIG=/path/to/file.yaml
+# or a bundled name under configs/. A rollout's env_kwargs still win per run.
+
+env_var_prefix: WEBARENA_VERIFIED
+
+make_kwargs:
+  # Host Playwright Chromium: the headless capture buffer has no pointer, so the
+  # env composites the tracked cursor at capture time (same as captcha).
+  cursor: true
+
+env_kwargs:
+  max_steps: 30
+  step_timeout: 600.0                 # terminal step includes the official grader run
+  post_action_delay: 1.0
+  display_resolution: [1920, 1080]    # Playwright viewport + [0,1000] click map (OSWorld screen size)
+  headless: true
+  # null -> the full browser GUI surface (OSWorld-style computer_use enum).
+  valid_actions: null
+  extra_tools: []                     # opt-in: nav/tab tools, dom element tools, response/terminate
+  # Appended to the official WebArena-Verified task prompt: how this harness
+  # receives the final response JSON (a final reply with no tool call).
+  instruction_suffix: >-
+
+
+    ## How to submit
+
+    As soon as the objective is achieved (or you determine it cannot be),
+    stop calling tools and reply with only the final response JSON described
+    above, with no tool call. This JSON reply is the only way to finish the
+    task: it is required for RETRIEVE, MUTATE and NAVIGATE tasks alike.
+  # Per episode: network.har, agent_response.json, final_reply.txt, eval_result.json, grader.log.
+  # "" -> a temp dir per episode, deleted by close(); set a path to keep them.
+  trajectory_dir: ""
+  skip_eval: false                    # true -> reward None, grader not run
+  # "screenshot": screenshot + [0,1000] coordinate GUI surface.
+  # "dom": the in-house agent script's surface -- numbered interactive elements +
+  #   page text + screenshot; element-index tools (click/fill/select_option/
+  #   hover with target=N, scroll, wait) opted in through extra_tools (page.py).
+  observation_mode: screenshot
+  device_scale_factor: 1.0            # screenshot pixel density
+  block_external_hosts: true          # resolve only the configured site hosts in Chromium
+
+server_kwargs:
+  # Built by scripts/build_tasks.py from a WebArena-Verified checkout.
+  tasks_file: ""                      # "" -> <env>/.cache/tasks.json
+  site_config_file: ""                # "" -> <env>/.cache/site_config.json
+  grader_bin: "webarena-verified"     # official CLI; absolute path if not on PATH
+  grader_timeout_s: 300.0
+  page_load_timeout_s: 45.0

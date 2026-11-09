@@ -22,6 +22,7 @@ For per-environment setup, see [docs/envs.md#installation](/docs/envs.md#install
   - [WebVoyager](#webvoyager)
   - [Online-Mind2Web](#online-mind2web)
   - [BrowserGym (MiniWoB, WebArena, VisualWebArena)](#browsergym-miniwob-webarena-visualwebarena)
+  - [WebArena-Verified](#webarena-verified)
 - **Mobile**
   - [AndroidWorld](#androidworld)
   - [AndroidLab](#androidlab)
@@ -242,6 +243,28 @@ uv run python scripts/rollout.py \
 
 **Evaluation details:** runs fully concurrent by default; concurrency corrupts WA/VWA scores. For a
 rigorous number, see [Eval rigor (opt-in)](/lite/gym/envs/browsergym/README.md#eval-rigor-opt-in) in the browsergym README.
+
+## WebArena-Verified
+
+812 [WebArena-Verified](https://github.com/ServiceNow/webarena-verified) tasks under the
+`eval` split, scored by the official deterministic grader (no LLM judge). The sites run
+outside CUA-Lite and the host drives one Playwright Chromium per episode.
+
+**Setup:** see [`lite/gym/envs/webarena_verified/README.md`](/lite/gym/envs/webarena_verified/README.md).
+
+```bash
+# WebArena-Verified, element-index surface. Thinking on: --agent-kwargs '{"enable_thinking": true}'
+uv run python scripts/rollout.py \
+  --model-id Qwen/Qwen3.8-27B \
+  --sglang-server-url http://<host>:8007 \
+  --env-id webarena_verified \
+  --splits eval \
+  --config-path scripts/configs/qwen3_8/default/webarena_verified/dom.yaml \
+  --concurrency 8
+```
+
+**Evaluation details:** mutating tasks change site state and env-ctrl `init` does not
+restore databases, so recreate the site containers between full runs.
 
 ## AndroidWorld
 

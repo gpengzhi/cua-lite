@@ -515,6 +515,9 @@ def _has_answer_gated_eval(env_id: str) -> bool:
         → ``eval_skip_reason="no_agent_response"``, reward ``None``. Confirmed
         against ``data/tasks.json``: 643/643 tasks ship a non-empty
         ``reference_answer`` — a genuinely 100%-QA benchmark.
+      * ``webarena_verified`` — ``main.py``: no ``_agent_final_response`` →
+        ``UNKNOWN_ERROR``. The official grader scores RETRIEVE, MUTATE and
+        NAVIGATE tasks alike on the final response JSON, network trace aside.
 
     Everything else (``online_mind2web``'s WebJudge over screenshots + action
     strings, browsergym's benchmark reward, androidworld/androidlab/mobile*'s
@@ -871,6 +874,8 @@ _EXPECTED_NAV_CONFIGS = {
     "scripts/configs/qwen3_8/compact/webgym.yaml",
     "scripts/configs/qwen3_5/default/online_mind2web.yaml",
     "scripts/configs/qwen3_8/default/online_mind2web.yaml",
+    "scripts/configs/qwen3_8/default/webarena_verified/default.yaml",
+    "scripts/configs/qwen3_8/default/webarena_verified/dom.yaml",
     "scripts/configs/qwen3_5/default/webgym.yaml",
     "scripts/configs/qwen3_8/default/webgym.yaml",
     "scripts/configs/qwen3_5/default/webharbor.webvoyager/default.yaml",
@@ -953,6 +958,8 @@ _EXPECTED_RESPONSE_CONFIGS = {
     "scripts/configs/qwen3_8/default/lite.osworld.yaml",
     "scripts/configs/qwen3_5/default/online_mind2web.yaml",
     "scripts/configs/qwen3_8/default/online_mind2web.yaml",
+    "scripts/configs/qwen3_8/default/webarena_verified/default.yaml",
+    "scripts/configs/qwen3_8/default/webarena_verified/dom.yaml",
     "scripts/configs/qwen3_5/default/webgym.yaml",
     "scripts/configs/qwen3_8/default/webgym.yaml",
     "scripts/configs/qwen3_5/default/webharbor.webvoyager/default.yaml",
@@ -1000,6 +1007,7 @@ _EXPECTED_TERMINATE_CONFIGS = {
     "scripts/configs/gpt/default/online_mind2web.yaml",
     "scripts/configs/qwen3_5/default/online_mind2web.yaml",
     "scripts/configs/qwen3_8/default/online_mind2web.yaml",
+    "scripts/configs/qwen3_8/default/webarena_verified/default.yaml",
     "scripts/configs/qwen3_vl/default/online_mind2web.yaml",
     "scripts/configs/fara/default/browsergym.miniwob/default.yaml",
     "scripts/configs/fara/default/browsergym.visualwebarena/goal_image.yaml",

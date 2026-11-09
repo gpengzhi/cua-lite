@@ -1,0 +1,65 @@
+# Qwen3.8 rollout eval on WebArena-Verified, element-index surface (812 tasks,
+# official grader).
+#
+# The prompt and history of our in-house WebArena-Verified agent script
+# (llm_agent.py, not part of the upstream repo), on the qwen3_8.base
+# tool-calling loop:
+#   - Task: the official per-site prompt (Site Context / Task Input / Final
+#     Response Format), then the "How to submit" suffix below.
+#   - Obs: each step "Step i/30", the open tabs, URL/title, numbered interactive
+#     elements "[N] tag name=...", up to 4000 chars of page text, and the
+#     screenshot (env observation_mode: dom).
+#   - Action: standalone element tools (click/fill/select_option/hover with
+#     target=N, scroll, wait) plus goto/back/switch_tab, via XML tool_call.
+#     ``valid_actions: []`` removes the coordinate GUI tool.
+#   - History (webarena_verified.history): every step stays, without reasoning; the newest 3
+#     observations in full, older ones as their Step/Open tabs/URL/Title lines
+#     plus that step's error; the newest screenshot only; a 50k-token estimated
+#     budget for a 64k-context server.
+#   - Finish: ``response`` with the final response JSON as its text; the env
+#     scores it with `webarena-verified eval-tasks`.
+#
+# Thinking is off by default for Qwen3.8 (factory pin); opt in with
+#   --agent-kwargs '{"enable_thinking": true}'
+#
+# Sibling: default.yaml (screenshot + [0,1000] coordinate surface).
+
+agent_id: "qwen3_8.base"
+agent_kwargs:
+  protocol_key: "webarena_verified.history"
+  protocol_kwargs:
+    keep_full_obs: 3
+    context_budget_tokens: 50000
+  sampling_kwargs:  # only honored by rollout.py; RL sets sampling via the trainer (--rollout-temperature/--eval-temperature)
+    temperature: 0.0
+    max_new_tokens: 8192  # room for thinking-on turns
+  # The in-house script's "Action Protocol", with its JSON actions replaced by
+  # the tools listed in the chat template's # Tools section.
+  system_prompt: |-
+    ## Action Protocol
+
+    At each step you receive an observation of the current page: numbered
+    interactive elements `[idx] tag name "..."` and visible text. Call exactly one
+    tool to choose your next action.
+
+    `target` is the integer `idx` of an element from the observation.
+
+    When the task is complete (or impossible), call `response` with the final
+    response object (see Final Response Format) as its `text`.
+
+env_id: "webarena_verified"
+env_kwargs:
+  observation_mode: dom
+  display_resolution: [1280, 1800]
+  device_scale_factor: 0.75
+  instruction_suffix: >-
+
+
+    ## How to submit
+
+    As soon as the objective is achieved (or you determine it cannot be),
+    call the `response` tool with only the final response JSON described above
+    as its text. This is the only way to finish the task: it is required for
+    RETRIEVE, MUTATE and NAVIGATE tasks alike.
+  extra_tools: [click, fill, select_option, hover, scroll, wait, goto, back, switch_tab, response]
+  valid_actions: []

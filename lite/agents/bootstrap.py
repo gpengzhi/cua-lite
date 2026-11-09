@@ -49,6 +49,7 @@ _REGISTRATION_MODULES = (
     "lite.agents.extensions.browsergym.protocol",
     "lite.agents.extensions.browsergym.goal_image",
     "lite.agents.extensions.webharbor.webvoyager.protocol",
+    "lite.agents.extensions.webarena_verified.protocol",
 )
 
 _OPTIONAL_REGISTRATION_MODULES = (

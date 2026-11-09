@@ -259,10 +259,10 @@ def test_bootstrap_lists_are_disjoint_and_duplicate_free() -> None:
 # =============================================================================
 # Protocol registry golden
 # =============================================================================
-# golden: slugs are import-path-independent — exactly the 13 protocol keys.
+# golden: slugs are import-path-independent — exactly the 14 protocol keys.
 # Includes the env-bridge protocol browsergym.generic +
-# the browsergym goal_image history protocols and the webharbor.webvoyager SoM
-# history protocols (one per agent family).
+# the browsergym goal_image history protocols, the webharbor.webvoyager SoM
+# history protocols (one per agent family), and webarena_verified.history.
 PROTOCOL_GOLDEN = {
     "browsergym.generic",
     "browsergym.goal_image.qwen3_5.history",
@@ -275,6 +275,7 @@ PROTOCOL_GOLDEN = {
     "step_gui.history",
     "ui_tars.history",
     "ui_venus_2.history",
+    "webarena_verified.history",
     "webharbor.webvoyager.qwen3_5.history",
     "webharbor.webvoyager.qwen3_vl.history",
 }
@@ -588,6 +589,7 @@ ENV_IDS_GOLDEN = {
     "osworld_g",
     "screenspot_pro",
     "waa",
+    "webarena_verified",
     "webgym",
     "webharbor.webvoyager",
 }
