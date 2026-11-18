@@ -955,8 +955,14 @@ class RemoteWebVoyagerEnv(LiteBaseEnv):
         action_errors: dict[str, ToolErrorFeedback] = dict(action_errors)
         actions_to_send: list[EnvAction] = []
         sent_result_call_ids: list[str | None] = []
+        # Identity of each SENT action's ORIGINAL dict (the rebuild below pairs
+        # frames by these): the wait/key admission rebinds `action` to a new
+        # dict before the append, so the appended object's id no longer matches
+        # the slot's dict in actions_with_result_ids.
+        sent_original_ids: list[int] = []
         extra_tool_schemas = metadata.extra_tool_schemas
         for action, result_call_id in actions_with_result_ids:
+            original_id = id(action)
             name = action["name"]
             if name == "done":
                 if result_call_id:
@@ -1045,6 +1051,7 @@ class RemoteWebVoyagerEnv(LiteBaseEnv):
                 }
             actions_to_send.append(action)
             sent_result_call_ids.append(result_call_id)
+            sent_original_ids.append(original_id)
 
         # Budget is consumed by the TURN, not by whether anything was
         # executable -- a step whose calls were all rejected still cost the
@@ -1135,17 +1142,17 @@ class RemoteWebVoyagerEnv(LiteBaseEnv):
         # slots sat from the sent list -- no filter arm has to remember -- and
         # re-interleave. The host cannot capture mid-batch (the container runs
         # the whole batch in one RPC), so a rejected slot repeats the frame of
-        # the action before it; that slot changed nothing, so the repeat is the
-        # honest record.
+        # the action before it -- for a leading slot, the observation the model
+        # acted on; that slot changed nothing, so the repeat is the honest record.
         if pngs and len(actions_to_send) < len(actions_with_result_ids):
-            sent_ids = [id(a) for a in actions_to_send]
+            sent_ids = sent_original_ids
             rebuilt: list[bytes] = []
             executed_frames = iter(pngs)
+            previous = self._last_observation_image
             for action, _rid in actions_with_result_ids:
                 if id(action) in sent_ids:
-                    rebuilt.append(next(executed_frames, pngs[-1]))
-                else:
-                    rebuilt.append(rebuilt[-1] if rebuilt else pngs[0])
+                    previous = next(executed_frames, pngs[-1])
+                rebuilt.append(previous)
             pngs = rebuilt
         png = pngs[-1] if pngs else None
         # The eval buffer is a TURN log, not a frame log: WebJudge scores the

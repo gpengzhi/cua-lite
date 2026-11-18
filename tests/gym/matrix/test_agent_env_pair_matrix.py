@@ -104,9 +104,9 @@ _MIN_DISTINCT_PAIRS = 110
 # number of distinct envs. The distinct-pair count grows only when the (agent, env)
 # pair is new: a second config for a covered pair (e.g. gpt's `osworld_g.medium` /
 # `screenspot_pro.medium` grounding variants) leaves it unchanged.
-_EXPECTED_AGENT_CONFIG_ROWS = 214
-_EXPECTED_ENV_CONFIG_ROWS = 209
-_EXPECTED_DISTINCT_PAIRS = 169
+_EXPECTED_AGENT_CONFIG_ROWS = 218
+_EXPECTED_ENV_CONFIG_ROWS = 213
+_EXPECTED_DISTINCT_PAIRS = 173
 
 
 class ConfigRow:
@@ -178,6 +178,7 @@ _PINNED_ENV_DIMS: dict[str, tuple[str, ...]] = {
     "lite.cuaworld.pymol": ("desktop", "use"),
     "osworld_g": ("desktop", "grounding.point"),
     "webarena_verified": ("browser", "use"),
+    "webharbor.v1": ("browser", "use"),
 }
 
 # Envs that end the episode on the FIRST step (single-step grounding). They are

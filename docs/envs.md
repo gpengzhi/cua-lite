@@ -227,6 +227,7 @@ those knobs and may reject them.
 | | **cua.sandbox** | Open-ended, instruction-driven Cua sandbox (any OS; local or cloud). Direct `CuaSandboxEnv` class, not a registered `gym.make` env; `reward=None`. | — ([readme](/lite/gym/envs/cua/README.md)) | **fixed** (image) |
 | **Browser** | **webgym** | Web info-retrieval over a containerized browser pool. Docker. | 292k+ ([readme](/lite/gym/envs/webgym/README.md)) | 1280×720 — **fixed** (OmniBoxes pool) |
 | | **webharbor.webvoyager** | [WebVoyager](https://github.com/MinorJerry/WebVoyager) tasks over WebHarbor self-hosted mirrors. 15 websites, coord + SoM action modes. | 643 ([readme](/lite/gym/envs/webharbor/webvoyager/README.md)) | 1280×720 default — configurable via `env_kwargs.viewport` |
+| | **webharbor.v1** | [WebHarbor](https://github.com/aiming-lab/WebHarbor) v1: 153 local site mirrors with accounts and databases; each episode gets a fresh site container and is graded by the task's own verifier (134 verifiers also call an LLM judge). | 3,518 = 2,288 train + 1,230 eval (upstream subsets test 306 / webvoyager 643 / unused 311 in `others.subsets`) ([readme](/lite/gym/envs/webharbor/v1/README.md)) | 1280×720 default — configurable via `env_kwargs.viewport` |
 | | **online_mind2web** | [Online-Mind2Web](https://github.com/OSU-NLP-Group/Online-Mind2Web) real-world web tasks across diverse domains. VLM judge (`o4-mini`). | 300 ([readme](/lite/gym/envs/online_mind2web/README.md)) | 1280×720 default — configurable via `env_kwargs.viewport` |
 | | **captcha** | In-browser CAPTCHA challenges — 8 categories (text OCR, slider, rotation, icon-select, arithmetic, 3×3 image-grid, drag-match, carousel). Playwright/Flask, no Docker. | 603 (297 eval + 10 train + 296 test) ([readme](/lite/gym/envs/captcha/README.md)) | 1920×1080 — controllable |
 | | **webarena_verified** | [WebArena-Verified](https://github.com/ServiceNow/webarena-verified) re-audited WebArena tasks, scored by the official deterministic grader. Sites run outside CUA-Lite. | 812 ([readme](/lite/gym/envs/webarena_verified/README.md)) | 1920×1080 default (`dom` config: 960×1350) — configurable via `env_kwargs.display_resolution` / `device_scale_factor` |
@@ -277,6 +278,7 @@ Use the env README linked in the table below for the exact command.
 | [mobilegym](/lite/gym/envs/mobilegym/README.md) | `cua-lite/mobilegym:latest` image (built by `install.sh`) |
 | [webgym](/lite/gym/envs/webgym/README.md) | `cua-lite/webgym:latest` image (built or pulled by `install.sh`); host judge deps installed by the same script; `OPENAI_API_KEY` for scored runs unless `skip_eval=True` |
 | [webharbor.webvoyager](/lite/gym/envs/webharbor/webvoyager/README.md) | `cua-lite/webharbor.webvoyager:latest` image; `OPENAI_API_KEY` for scored runs unless `skip_eval=True` |
+| [webharbor.v1](/lite/gym/envs/webharbor/v1/README.md) | per-site images `wildawm/webharbor:<site>-v1` (`install.sh pull`) + the `cua-lite/webharbor.webvoyager:latest` image as the browser sidecar; the task catalog (`install.sh tasks`); a judge (`env_kwargs.judge`) only for tasks with `others.uses_llm_judge` |
 | [online_mind2web](/lite/gym/envs/online_mind2web/README.md) | `cua-lite/online_mind2web:latest` image (built by `install.sh`); `OPENAI_API_KEY` for VLM judge unless `skip_eval=True` |
 | [captcha](/lite/gym/envs/captcha/README.md) | host Python deps, Playwright Chromium/system deps, and CAPTCHA assets; each episode starts its scoped Flask server + Chromium |
 | [webarena_verified](/lite/gym/envs/webarena_verified/README.md) | the WebArena-Verified sites (started by `install.sh`; about 280 GB of wikipedia and map data), the `webarena-verified` CLI in a venv of its own (`server_kwargs.grader_bin`), Playwright Chromium, and a catalog from `scripts/build_tasks.py` |
@@ -564,6 +566,7 @@ Empty = file does not exist (no stubs).
 | `androidlab` | ✓ | ✓ | — | ✓ | emulator container per worker; install builds the image |
 | `webgym` | ✓ | ✓ | — | — | container image plus host judge deps; install builds the OmniBoxes image |
 | `webharbor.webvoyager` | ✓ | ✓ | — | — | container-only; includes WebHarbor mirrors |
+| `webharbor.v1` | ✓ | — | — | — | builds nothing: `install.sh` downloads the task catalog and pulls, saves or loads the per-site images |
 | `online_mind2web` | ✓ | ✓ | — | — | container-only; install builds the Playwright browser image |
 | `webarena_verified` | ✓ | — | — | — | sites run outside CUA-Lite; `install.sh` loads the images, fills the map volumes and starts, recreates or removes the site containers; `scripts/build_tasks.py` builds the task catalog |
 | `browsergym` | ✓ | ✓ | ✓ | ✓ | all take a `<benchmark>` arg |

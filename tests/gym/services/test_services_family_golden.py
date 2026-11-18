@@ -179,6 +179,14 @@ GOLDEN: dict[str, dict] = {
         live_ids=False,
         reap=True,
     ),
+    "webharbor.v1": dict(
+        family=BackendFamily.DEDICATED,
+        has_svc=True,
+        ensure=True,
+        health=True,
+        live_ids=True,
+        reap=True,
+    ),
     "online_mind2web": dict(
         family=BackendFamily.SINGLETON,
         has_svc=True,

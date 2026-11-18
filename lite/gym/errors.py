@@ -435,6 +435,58 @@ class CuaWorldVerifierError(LiteGymError):
         )
 
 
+type WebHarborVerifierKind = Literal["timeout", "no_verdict", "grader_failed"]
+
+
+@register_lite_error
+class WebHarborVerifierError(LiteGymError):
+    """A WebHarbor v1 task verifier could not produce a verdict.
+
+    A verifier that ran and returned ``pass: false`` is a score, not this error.
+    This is raised when no verdict exists (timeout, crash with no parseable
+    verdict, grader plumbing failure), so the rollout drops the sample instead
+    of recording a reward the verifier never produced.
+    """
+
+    http_status = 422
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        kind: WebHarborVerifierKind,
+        task: str | None = None,
+    ) -> None:
+        self.kind: WebHarborVerifierKind | str = kind
+        self.task = task
+        super().__init__(message)
+
+    def _payload_extra(self) -> dict:
+        return {"kind": self.kind, "task": self.task}
+
+    @classmethod
+    def from_payload(cls, payload: dict) -> WebHarborVerifierError:
+        return cls(
+            payload.get("what", ""),
+            kind=payload.get("kind", "unknown"),
+            task=payload.get("task"),
+        )
+
+
+@register_lite_error
+class WebHarborSidecarError(LiteGymError):
+    """The webharbor.v1 browser sidecar failed or is unreachable mid-episode.
+
+    Non-capacity HTTP failures from the sidecar's action server, and connection
+    errors to it (it shares the site container's PID namespace, so unreachable
+    means dead). TERMINAL by the base default: retrying the same episode
+    re-fails identically; the sidecar log holds the cause.
+    """
+
+    def __init__(self, what: str) -> None:
+        super().__init__(what)
+
+
 class EnvDepsMissingError(ImportError):
     """Env discoverable but not launchable due to missing dependencies.
 

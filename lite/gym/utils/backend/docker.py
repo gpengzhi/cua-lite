@@ -147,6 +147,10 @@ def docker_run_detached(
     memory: str | None = None,
     privileged: bool = False,
     auto_remove: bool = False,
+    init: bool = False,
+    network: str | None = None,
+    pid: str | None = None,
+    entrypoint: str | None = None,
     command: Sequence[str] = (),
     redact: Sequence[str] = (),
     timeout: float = 180.0,
@@ -168,6 +172,11 @@ def docker_run_detached(
         env: ``-e KEY=VALUE`` pairs, insertion order preserved.
         volumes: raw ``src:dst[:ro]`` bind specs → ``-v``.
         memory: cap string (e.g. ``"8g"``) → :func:`_mem_argv`; ``None`` = uncapped.
+        init: ``--init`` (tini as the container's main process).
+        network: ``--network`` value, e.g. ``"container:<name>"`` for a sidecar
+            that shares another container's network namespace.
+        pid: ``--pid`` value, e.g. ``"container:<name>"``.
+        entrypoint: ``--entrypoint`` override for the image's entrypoint.
         redact: secret ``-e`` KEY names masked in the log line.
         command: argv appended after the image (e.g. ``("sleep", "86400")``).
 
@@ -181,6 +190,12 @@ def docker_run_detached(
     if auto_remove:
         argv.append("--rm")
     argv.append("-d")
+    if init:
+        argv.append("--init")
+    if network is not None:
+        argv += ["--network", network]
+    if pid is not None:
+        argv += ["--pid", pid]
     if privileged:
         argv.append("--privileged")
     for c in cap_add:
@@ -199,6 +214,8 @@ def docker_run_detached(
         argv += ["-v", vol]
     for host_port, container_port in ports:
         argv += ["-p", f"{host_port}:{container_port}"]
+    if entrypoint is not None:
+        argv += ["--entrypoint", entrypoint]
     argv += ["--name", name, image, *command]
 
     logger.info("docker run %s: %s", label,

@@ -1,0 +1,28 @@
+# Qwen3.8 computer-use (coord) rollout eval on WebHarbor v1.
+# 3,518 tasks on 153 local site mirrors (one fresh site container per episode),
+# graded by each task's own verifier. Pick a subset with --filter, e.g.
+#   --splits eval --filter "lambda m: 'test' in m.others['subsets']"
+#
+# Observation: screenshot-only; env disables model-visible URL/title/DOM page context.
+# Action: standard computer_use coordinate-based tools + back extra tool, as in
+# webharbor.webvoyager (same Selenium server); ``goto`` would be safe here (the browser
+# is confined to the task's mirror) but stays off to keep that parity.
+#
+# No terminate: response weakly dominates it on every task, and this agent's
+# OSWorld-style action space would spell "task done" as terminate(status=success),
+# leaving the answer unsubmitted (see webharbor.v1 under _has_answer_gated_eval in
+# tests/scripts/test_rollout_configs.py). A task that cannot be done is answered
+# honestly via ``response`` instead.
+#
+# Related configs (sync env_kwargs when changing):
+#   - scripts/configs/qwen3_8/default/webharbor.webvoyager/default.yaml
+
+agent_id: "qwen3_8"
+agent_kwargs:
+  sampling_kwargs:  # only honored by rollout.py; RL sets sampling via the trainer (--rollout-temperature/--eval-temperature)
+    temperature: 0.0
+
+env_id: "webharbor.v1"
+env_kwargs:
+  include_page_context_text: false
+  extra_tools: ["back", "response"]

@@ -20,6 +20,7 @@ For per-environment setup, see [docs/envs.md#installation](/docs/envs.md#install
 - **Browser**
   - [WebGym](#webgym)
   - [WebVoyager](#webvoyager)
+  - [WebHarbor v1](#webharbor-v1)
   - [Online-Mind2Web](#online-mind2web)
   - [BrowserGym (MiniWoB, WebArena, VisualWebArena)](#browsergym-miniwob-webarena-visualwebarena)
   - [WebArena-Verified](#webarena-verified)
@@ -202,6 +203,33 @@ uv run python scripts/rollout.py \
 ```
 
 Swap `default.yaml` → `som.yaml` for Set-of-Marks.
+
+## WebHarbor v1
+
+3,518 [WebHarbor](https://github.com/aiming-lab/WebHarbor) v1 tasks on 153 local site
+mirrors. Every episode gets a fresh site container (the upstream
+`wildawm/webharbor:<site>-v1` image) plus a browser sidecar, and the task's own
+verifier scores it: database changes, visited pages and the final answer. One
+parallel pass is enough, since episodes never share site data. Pick an upstream subset
+(`test`, `webvoyager`, `unused`) with `--filter` on `others.subsets`; the
+`webvoyager` subset is the same 643 WebVoyager tasks, graded by verifiers instead of
+the screenshot judge, so its scores are not comparable with `webharbor.webvoyager`.
+
+134 verifiers also call an LLM judge (`others.uses_llm_judge`). Configure one on the
+env-server (`env_kwargs.judge`, or `WEBHARBOR_V1_JUDGE_MODEL` / `_BASE_URL` /
+`_API_KEY_VAR`) or filter them out, as below. Run `install.sh tasks` and pull the
+site images first. See [`lite/gym/envs/webharbor/v1/README.md`](/lite/gym/envs/webharbor/v1/README.md).
+
+```bash
+uv run python scripts/rollout.py \
+  --model-id {gpt-5.5,Qwen/Qwen3.8-27B} \
+  --env-id webharbor.v1 --splits eval --concurrency 32 \
+  --filter "lambda m: 'test' in m.others['subsets'] and not m.others['uses_llm_judge']" \
+  --config-path scripts/configs/{gpt,qwen3_8}/default/webharbor.v1/default.yaml
+```
+
+`devs/exps/eval/webharbor.v1/run.sh` wraps this with campaign directories
+(`EVAL_SUBSET`, `EVAL_INCLUDE_LLM_JUDGE`).
 
 ## Online-Mind2Web
 

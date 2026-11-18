@@ -529,6 +529,31 @@ def test_docker_run_detached_argv_and_lease_restamp(monkeypatch):
     assert seen["touched"] == (22001,), "section D3: lease re-stamped right before the run"
 
 
+def test_docker_run_detached_sidecar_flags(monkeypatch):
+    """A sidecar joins another container's namespaces and replaces its entrypoint."""
+    from lite.gym.utils.backend.docker import docker_run_detached
+
+    seen = {}
+    monkeypatch.setattr(docker_mod, "touch_ports", lambda *ports: None)
+
+    def fake_run(argv, **kwargs):
+        seen["argv"] = argv
+        return subprocess.CompletedProcess(argv, 0, stdout=b"cid", stderr=b"")
+
+    monkeypatch.setattr(docker_mod.subprocess, "run", fake_run)
+    docker_run_detached(
+        name="side", image="img:latest", auto_remove=True, init=True,
+        network="container:site", pid="container:site",
+        entrypoint="bash", command=("/opt/run.sh",),
+    )
+    assert seen["argv"] == [
+        "docker", "run", "--rm", "-d", "--init",
+        "--network", "container:site", "--pid", "container:site",
+        "--entrypoint", "bash",
+        "--name", "side", "img:latest", "/opt/run.sh",
+    ]
+
+
 def test_docker_run_detached_error_mapping(monkeypatch):
     from lite.gym.errors import CapacityExhausted
     from lite.gym.utils.backend.docker import docker_run_detached

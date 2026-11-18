@@ -1,0 +1,22 @@
+# Claude rollout eval on WebHarbor v1.
+# 3,518 tasks on 153 local site mirrors (one fresh site container per episode),
+# graded by each task's own verifier.
+#
+# Related configs (sync env_kwargs when changing):
+#   - scripts/configs/qwen3_8/default/webharbor.v1/default.yaml
+#   - scripts/configs/claude/default/webharbor.webvoyager/default.yaml
+
+agent_id: "claude"
+agent_kwargs:
+  api_kwargs:
+    effort: "medium"
+    max_tokens: 4096
+    prompt_caching: false
+
+env_id: "webharbor.v1"
+env_kwargs:
+  include_page_context_text: false
+  # Same tool surface as webharbor.webvoyager. No terminate: response weakly
+  # dominates it on every task (see webharbor.v1 under _has_answer_gated_eval in
+  # tests/scripts/test_rollout_configs.py).
+  extra_tools: ["back", "response"]

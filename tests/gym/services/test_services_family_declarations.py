@@ -49,6 +49,7 @@ EXPECTED: dict[str, BackendFamily] = {
     "online_mind2web": BackendFamily.SINGLETON,
     "webarena_verified": BackendFamily.REMOTE,  # sites run outside CUA-Lite
     "webharbor.webvoyager": BackendFamily.SINGLETON,
+    "webharbor.v1": BackendFamily.DEDICATED,  # site + browser container pair per episode
     "osworld_g": BackendFamily.PURE,
     "screenspot_pro": BackendFamily.PURE,
 }

@@ -591,6 +591,7 @@ ENV_IDS_GOLDEN = {
     "waa",
     "webarena_verified",
     "webgym",
+    "webharbor.v1",
     "webharbor.webvoyager",
 }
 

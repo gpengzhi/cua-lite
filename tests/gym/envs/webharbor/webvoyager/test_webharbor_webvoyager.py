@@ -3145,3 +3145,29 @@ def test_to_container_action_leaves_the_canonical_action_untouched():
 
     scroll = {"name": "scroll", "arguments": {"direction": "down", "amount": 3}}
     assert _to_container_action(scroll) is scroll
+
+
+@pytest.mark.asyncio
+async def test_a_leading_rejected_slot_repeats_the_observation_the_model_acted_on():
+    """A host-rejected call changed nothing, so its frame is the one before it:
+    for the first slot that is the previous observation, not the frame of the
+    action after it."""
+    click_png = _make_png((1, 2, 3))
+
+    def route(path: str, body: dict) -> dict:
+        if path == "/step":
+            return {**_step_resp(), "screenshots_b64": [base64.b64encode(click_png).decode()]}
+        return _route(path, body)
+
+    env = _make_env()
+    env._post = MagicMock(side_effect=route)
+    await env.reset()  # its observation is _PNG
+    r = await env.step(
+        [
+            _call("done", {}, call_id="d1"),  # never reaches the container
+            _call("click", {"coordinate": [500, 300]}, call_id="c1"),
+        ]
+    )
+    (click,) = [result for result in r.results if result.tool_call_id == "c1"]
+    assert list(click.images) == [_PNG, click_png]
+    await env.close()

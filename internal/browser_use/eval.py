@@ -514,7 +514,7 @@ def _write_report(
 
 
 async def _run(args: argparse.Namespace) -> dict[str, Any]:
-    supported_env_ids = {"webharbor.webvoyager", "webarena_verified"}
+    supported_env_ids = {"webharbor.webvoyager", "webharbor.v1", "webarena_verified"}
     if args.env_id not in supported_env_ids:
         supported = ", ".join(sorted(supported_env_ids))
         raise ValueError(f"browser_use supports only --env-id values: {supported}")

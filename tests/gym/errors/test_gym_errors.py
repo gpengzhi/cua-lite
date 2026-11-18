@@ -19,6 +19,8 @@ from lite.gym.errors import (
     RemoteWireProtocolError,
     ScaleCuaTaskError,
     TrueInfraFailure,
+    WebHarborSidecarError,
+    WebHarborVerifierError,
     failure_category,
     is_retryable,
     lite_error_from_payload,
@@ -141,6 +143,23 @@ def test_cua_task_errors_are_core_registered_for_remote_clients():
     assert isinstance(cuaworld, CuaWorldVerifierError)
     assert cuaworld.task == "pymol/align"
     assert is_retryable(cuaworld) is False
+
+    webharbor = lite_error_from_payload(WebHarborVerifierError(
+        "verifier gave no verdict",
+        kind="no_verdict",
+        task="amazon--5",
+    ).to_payload())
+    assert isinstance(webharbor, WebHarborVerifierError)
+    assert (webharbor.kind, webharbor.task) == ("no_verdict", "amazon--5")
+    assert webharbor.http_status == 422
+    assert is_retryable(webharbor) is False
+
+    sidecar = lite_error_from_payload(
+        WebHarborSidecarError("webharbor.v1 container /step returned 500: dead").to_payload()
+    )
+    assert isinstance(sidecar, WebHarborSidecarError)
+    assert sidecar.http_status == 500
+    assert is_retryable(sidecar) is False
 
 
 def _all_taxonomy_error_types() -> list[type]:

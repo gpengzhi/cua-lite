@@ -1,0 +1,38 @@
+# webharbor.v1 registration defaults. Read at import by env_config.load(ENV_DIR).
+# Override the whole config at startup with WEBHARBOR_V1_CONFIG=/path/to/file.yaml
+# or a bundled name under configs/. A rollout's env_kwargs still win per run, except
+# that the WEBHARBOR_V1_JUDGE_* env vars win over both for the judge (see below).
+
+env_var_prefix: WEBHARBOR_V1
+
+# Env-wide make defaults, applied via registry.set_env_make_kwargs.
+make_kwargs:
+  cursor: true
+  # The terminal step grades inside env.step: copy the run dir and tests into the
+  # site container, then the task verifier (verifier_timeout_s below) plus, for
+  # tasks with others.uses_llm_judge, its LLM judge calls.
+  step_timeout: 420.0
+
+env_kwargs:
+  max_steps: 50                      # upstream WebHarbor harnesses (OpenWebRL / browser-use) run 50 steps
+  post_action_delay: 0.5
+  viewport: [1280, 720]
+  fix_box_color: true
+  use_som: false                     # Set-of-Marks [N] boxes; false = plain screenshot (coordinate mode)
+  include_page_context_text: false   # screenshot-first: omit URL/title/DOM page context
+  valid_actions: ["click", "type", "key", "scroll", "wait"]
+  extra_tools: []                    # opt in per rollout yaml; supported: back, goto, response, terminate (coord mode) | click, input, scroll, navigate, go_back, response (SoM)
+  # Judge for verifiers that call llm_* helpers (tasks with others.uses_llm_judge).
+  # Without a model those tasks fail at reset instead of silently scoring 0.
+  judge:
+    model: ""                        # e.g. azure_openai/gpt-4.1; or WEBHARBOR_V1_JUDGE_MODEL
+    base_url: ""                     # OpenAI-compatible endpoint; or WEBHARBOR_V1_JUDGE_BASE_URL
+    api_key_env_var: "OPENAI_API_KEY"  # env var holding the key; or WEBHARBOR_V1_JUDGE_API_KEY_VAR
+
+server_kwargs:
+  browser_image: "cua-lite/webharbor.webvoyager:latest"  # Selenium/Chromium runtime of the browser sidecar
+  site_memory: "2g"                  # per-episode site container cap
+  browser_memory: "3g"               # per-episode browser sidecar cap
+  boot_timeout_s: 120.0              # docker run x2 -> /healthz ok (site answering)
+  verifier_timeout_s: 240.0          # upstream test.sh's verifier timeout
+  max_workers: 256                   # webharbor.v1-exec ThreadPoolExecutor (container build/start/grade/destroy)

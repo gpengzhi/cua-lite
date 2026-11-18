@@ -5,11 +5,12 @@ These benchmarks run against shared static / offline-mirrored websites
 the "offline mirror" contract explicit at the directory level.
 
 Registry discovers envs via envs/{name}/main.py. This file imports each
-sub-env's main module so that "webharbor.webvoyager" tasks get registered
-when the registry resolves "webharbor.{variant}" → base "webharbor" →
-envs/webharbor/main.py.
+sub-env's main module so that "webharbor.webvoyager" and "webharbor.v1" tasks
+get registered when the registry resolves "webharbor.{variant}" -> base
+"webharbor" -> envs/webharbor/main.py.
 """
 
 from __future__ import annotations
 
+import lite.gym.envs.webharbor.v1.main  # noqa: F401
 import lite.gym.envs.webharbor.webvoyager.main  # noqa: F401

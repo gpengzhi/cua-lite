@@ -1,0 +1,18 @@
+## 948b8dc  (2026-11-18)
+
+Initial webharbor.v1 campaign entry. `run.sh` evaluates the 3,518-task WebHarbor
+v1 env (153 site mirrors, per-task verifiers) in one parallel pass — every
+episode owns a fresh site container pair, so subset tasks never share site data.
+`EVAL_SUBSET` picks the upstream subset (test 306 / webvoyager 643 / unused 311;
+default test) and `EVAL_INCLUDE_LLM_JUDGE=1` keeps the 134 verifier-judged tasks
+(`others.uses_llm_judge`); both are part of the artifact slug, so variants never
+resume each other's tasks.
+
+The qwen3_5/qwen3_8/gpt/claude configs offer `["back", "response"]` — no
+`terminate`: `response` weakly dominates it on every task (2,754 of the 3,384
+non-judge tasks consume `final_answer` under an all-checks-must-pass Judge; the
+rest score state/navigation only), and OSWorld-convention agents
+spell "done" as `terminate(status=success)`, silently discarding solved tasks.
+webharbor.v1 is therefore classified answer-gated in the terminate policy test;
+its scores are NOT comparable with `webharbor.webvoyager`'s screenshot-judge
+numbers on the overlapping webvoyager subset.

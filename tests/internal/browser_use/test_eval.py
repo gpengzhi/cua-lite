@@ -288,7 +288,7 @@ async def test_run_task_corrects_invalid_webarena_response_before_env_step(
     assert "WebArena response text must be valid JSON" in feedback
 
 
-@pytest.mark.parametrize("env_id", ["webharbor.webvoyager", "webarena_verified"])
+@pytest.mark.parametrize("env_id", ["webharbor.webvoyager", "webharbor.v1", "webarena_verified"])
 def test_run_accepts_supported_environment(env_id: str) -> None:
     args = argparse.Namespace(
         env_id=env_id,
@@ -311,6 +311,6 @@ def test_run_rejects_unsupported_environment() -> None:
 
     with pytest.raises(
         ValueError,
-        match=r"webarena_verified, webharbor\.webvoyager",
+        match=r"webarena_verified, webharbor\.v1, webharbor\.webvoyager",
     ):
         asyncio.run(browser_eval._run(args))

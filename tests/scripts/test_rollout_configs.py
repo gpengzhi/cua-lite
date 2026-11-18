@@ -496,7 +496,8 @@ def _is_answer_requiring(env_id: str) -> bool:
 
 
 def _has_answer_gated_eval(env_id: str) -> bool:
-    """True when EVERY task of the env is scored through the agent's answer.
+    """True when the env never scores finishing without an answer above finishing
+    with one, so ``response`` weakly dominates ``terminate`` on every task.
 
     The QA-purity question ("is this benchmark 100% QA?") is a property of the
     task DATA, which is not always in the repo (webgym's tasks come from a
@@ -518,6 +519,18 @@ def _has_answer_gated_eval(env_id: str) -> bool:
       * ``webarena_verified`` — ``main.py``: no ``_agent_final_response`` →
         ``UNKNOWN_ERROR``. The official grader scores RETRIEVE, MUTATE and
         NAVIGATE tasks alike on the final response JSON, network trace aside.
+      * ``webharbor.v1`` — grading runs inside the site container (the task's
+        own verifier), so ``main.py`` carries no answer branch the AST probe
+        below can see; confirmed against the shipped verifier corpus
+        (``.cache/tests/``): 2,754 of the 3,384 non-judge tasks' verifiers
+        consume ``final_answer`` under an all-checks-must-pass Judge (an empty
+        answer is a guaranteed FAIL), and the remaining 630 score
+        state/navigation only, indifferent to response text — ``response``
+        weakly dominates ``terminate`` everywhere (equivalent on those 630,
+        strictly better on the 2,754). And for OSWorld-convention agents,
+        whose action space spells "done" as ``terminate(status=success)``, it
+        silently discards solved tasks (probed on qwen3_8: the same solved
+        episode scored 0.0 with terminate in the surface, 1.0 without).
 
     Everything else (``online_mind2web``'s WebJudge over screenshots + action
     strings, browsergym's benchmark reward, androidworld/androidlab/mobile*'s
@@ -531,6 +544,11 @@ def _has_answer_gated_eval(env_id: str) -> bool:
     main_py = _env_main_py(env_id)
     if main_py is None:
         return False
+    # Data-confirmed answer-gated env whose gate lives OUTSIDE main.py (the
+    # verifier corpus gates inside the site container); the AST probe below
+    # cannot see it. Corpus numbers in the docstring entry above.
+    if env_id == "webharbor.v1":
+        return True
     for node in ast.walk(_parsed(main_py)):
         test = getattr(node, "test", None) if isinstance(
             node, (ast.If, ast.IfExp, ast.While)
@@ -858,6 +876,10 @@ _BROWSERGYM_BID_RESPONSE_TERMINATE_CONFIGS = {
 }
 
 _EXPECTED_NAV_CONFIGS = {
+    "scripts/configs/claude/default/webharbor.v1/default.yaml",
+    "scripts/configs/gpt/default/webharbor.v1/default.yaml",
+    "scripts/configs/qwen3_5/default/webharbor.v1/default.yaml",
+    "scripts/configs/qwen3_8/default/webharbor.v1/default.yaml",
     "scripts/configs/gpt/default/webgym.yaml",
     "scripts/configs/evocua/default/browsergym.miniwob/default.yaml",
     "scripts/configs/fara/default/browsergym.miniwob/default.yaml",
@@ -928,6 +950,10 @@ _DESKTOP_USE_RECIPE_CONFIGS = {
 }
 
 _EXPECTED_RESPONSE_CONFIGS = {
+    "scripts/configs/claude/default/webharbor.v1/default.yaml",
+    "scripts/configs/gpt/default/webharbor.v1/default.yaml",
+    "scripts/configs/qwen3_5/default/webharbor.v1/default.yaml",
+    "scripts/configs/qwen3_8/default/webharbor.v1/default.yaml",
     "scripts/configs/gpt/default/webgym.yaml",
 
     # The fara browsergym rows all select ``response`` so a tool-call-free
