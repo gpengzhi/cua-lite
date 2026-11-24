@@ -14,8 +14,8 @@ Endpoints (host client: ``lite/gym/envs/webharbor/v1/main.py``):
 * ``POST /step``    -- the WebVoyager ``/step`` response shape: the batch runs under
   one instance-lock hold (``_execute_action`` per action) with ONE observation after
   the loop, so SoM index actions resolve against the page the model saw.
-* ``POST /finalize``-- write ``$WH_RUN_DIR`` (``trajectory.json``, ``screenshots/``
-  and the browser's cookies in ``browser-state.json``).
+* ``POST /finalize``-- write ``$WH_RUN_DIR`` (``trajectory.json``, ``screenshots/``,
+  ``downloads/`` and the browser's cookies in ``browser-state.json``).
 * ``POST /close``   -- end the Selenium session.
 """
 
@@ -142,6 +142,8 @@ def reset(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
             start_url=start_url,
             max_steps=int(body.get("max_steps") or 0),
             typing_action=str(body["typing_action"]),
+            # The task site's run-package layout, as the host resolved it.
+            **(body.get("run_package") or {}),
         )
         url, title, text = _page_state(iid)
         recorder.start(url=url, title=title, text=text, png=_png(resp.get("screenshot_b64")))
@@ -331,11 +333,15 @@ def finalize() -> dict[str, Any]:
         if recorder is None:
             raise HTTPException(status_code=404, detail="no episode to finalize")
         try:
-            cookies = wv._instances[_episode["iid"]].driver.get_cookies()
+            inst = wv._instances[_episode["iid"]]
+            cookies = inst.driver.get_cookies()
         except Exception as e:
             # Same as /reset: keep the in-container cause in the 500 body.
             raise HTTPException(status_code=500, detail=f"finalize failed: {e}") from e
-        return recorder.write(cookies=cookies)
+        downloads = recorder.capture_downloads(inst.download_dir)
+        summary = recorder.write(cookies=cookies)
+        summary["downloads"] = downloads
+        return summary
 
 
 @app.post("/close")

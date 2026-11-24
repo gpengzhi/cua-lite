@@ -26,8 +26,20 @@ env_kwargs:
   # Without a model those tasks fail at reset instead of silently scoring 0.
   judge:
     model: ""                        # e.g. azure_openai/gpt-4.1; or WEBHARBOR_V1_JUDGE_MODEL
-    base_url: ""                     # OpenAI-compatible endpoint; or WEBHARBOR_V1_JUDGE_BASE_URL
+    base_url: ""                     # OpenAI-compatible endpoint base (e.g. https://host/v1); or WEBHARBOR_V1_JUDGE_BASE_URL
     api_key_env_var: "OPENAI_API_KEY"  # env var holding the key; or WEBHARBOR_V1_JUDGE_API_KEY_VAR
+    # versus/merriam_webster verifiers POST to OPENAI_BASE_URL as the COMPLETE chat
+    # endpoint (their verify_lib uses the URL as-is); every other judge site appends
+    # /chat/completions itself. The env completes the base URL for these sites only.
+    full_endpoint_sites: [versus, merriam_webster]
+
+  # Per-site run-package layouts some verifiers require, keyed by the catalog's
+  # site: keyword arguments of runtime/trajectory.py's Recorder (documented
+  # there). A rollout's run_package overrides them per site.
+  run_package:
+    craigslist: {screenshot_refs_at_root: true}
+    phet_simulations: {unique_screenshot_names: true}
+    drugs_com: {action_vocabulary: [click, input, scroll, navigate, go_back, done]}
 
 server_kwargs:
   browser_image: "cua-lite/webharbor.webvoyager:latest"  # Selenium/Chromium runtime of the browser sidecar

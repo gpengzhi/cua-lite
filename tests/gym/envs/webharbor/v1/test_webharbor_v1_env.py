@@ -135,6 +135,32 @@ async def test_reset_boots_the_pair_and_sends_the_verifier_fields(pair):
     assert sent["upstream_task_id"] == "Amazon--5" and sent["task_ques"] == _TASK["task_ques"]
     assert sent["start_url"] == "http://localhost:40001/" and sent["max_steps"] == m._MAX_STEPS
     assert sent["typing_action"] == "typed@amazon.tar.gz|amazon--5"
+    assert sent["run_package"] == {}  # amazon's verifiers take the common layout
+
+
+@pytest.mark.parametrize(
+    ("site", "run_package", "sent"),
+    [
+        ("craigslist", None, {"screenshot_refs_at_root": True}),
+        ("phet_simulations", None, {"unique_screenshot_names": True}),
+        (
+            "drugs_com",
+            None,
+            {"action_vocabulary": ["click", "input", "scroll", "navigate", "go_back", "done"]},
+        ),
+        (
+            "amazon",
+            {"amazon": {"screenshot_refs_at_root": True}},
+            {"screenshot_refs_at_root": True},
+        ),
+    ],
+)
+async def test_reset_sends_the_sites_run_package_layout(pair, site, run_package, sent):
+    """configs/default.yaml's run_package keys the verifiers' run-package
+    layouts by catalog site; a rollout's run_package overrides them per site."""
+    env, bodies = _env(task={**_TASK, "site": site}, run_package=run_package)
+    await env.reset()
+    assert bodies["/reset"][0]["run_package"] == sent
 
 
 @pytest.mark.parametrize(
@@ -180,7 +206,7 @@ async def test_failing_verdict_scores_zero(monkeypatch):
         FakePair(
             {
                 "reward": 0,
-                "verdict": {"pass": False},
+                "verdict": {"pass": False, "reason": "Missing browser evidence"},
                 "checks_passed": 0,
                 "checks_failed": 2,
                 "error": None,
@@ -191,6 +217,7 @@ async def test_failing_verdict_scores_zero(monkeypatch):
     await env.reset()
     r = await env.step([make_tool_call("response", {"text": "no idea"}, call_id="c1")])
     assert r.reward == 0.0 and r.info["verifier"]["checks_failed"] == 2
+    assert r.info["verifier"]["reason"] == "Missing browser evidence"
 
 
 async def test_running_out_of_steps_is_graded(pair):
@@ -256,6 +283,29 @@ async def test_llm_judge_task_needs_a_judge(pair, monkeypatch):
         "OPENAI_BASE_URL": "https://judge.example/v1",
         "JUDGE_MODEL": "gpt-4.1",
     }
+
+
+async def test_full_endpoint_judge_sites_get_the_completed_chat_url(pair, monkeypatch):
+    """versus and merriam_webster POST to OPENAI_BASE_URL as the complete chat
+    endpoint (their verify_lib passes the URL to Request as-is), so the env hands
+    them base_url + /chat/completions; other judge sites get the raw base URL and
+    append the path themselves."""
+    for var, val in (
+        ("WEBHARBOR_V1_JUDGE_MODEL", "gpt-4.1"),
+        ("WEBHARBOR_V1_JUDGE_BASE_URL", "https://judge.example/v1"),
+        ("WEBHARBOR_V1_JUDGE_API_KEY_VAR", "WH_TEST_JUDGE_KEY"),
+        ("WH_TEST_JUDGE_KEY", "sk-test"),
+    ):
+        monkeypatch.setenv(var, val)
+    for site, want in (
+        ("versus", "https://judge.example/v1/chat/completions"),
+        ("merriam_webster", "https://judge.example/v1/chat/completions"),
+        ("amazon", "https://judge.example/v1"),
+    ):
+        env, _ = _env(task={**_TASK, "site": site, "uses_llm_judge": True})
+        await env.reset()
+        await env.step([make_tool_call("response", {"text": "x"}, call_id="c1")])
+        assert pair.grade_calls[-1]["judge_env"]["OPENAI_BASE_URL"] == want
 
 
 async def test_missing_site_image_fails_fast_with_pull_hint(monkeypatch):

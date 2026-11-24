@@ -127,6 +127,7 @@ _VALID_ACTIONS = resolve_valid_actions(
 )
 _EXTRA_TOOLS = CFG.env_kwargs["extra_tools"]
 _JUDGE: dict[str, Any] = CFG.env_kwargs.get("judge") or {}
+_RUN_PACKAGE: dict[str, Any] = CFG.env_kwargs.get("run_package") or {}
 
 _BROWSER_IMAGE = CFG.server_kwargs["browser_image"]
 _SITE_MEMORY = CFG.server_kwargs["site_memory"]
@@ -460,15 +461,19 @@ def _register_tasks() -> None:
         )
 
 
-def _judge_env(judge: dict[str, Any]) -> dict[str, str]:
+def _judge_env(judge: dict[str, Any], site: str) -> dict[str, str]:
     """The judge settings the verifiers read (``OPENAI_API_KEY``/``OPENAI_BASE_URL``/
     ``JUDGE_MODEL``): each from its ``WEBHARBOR_V1_JUDGE_*`` env var when set, else
     the per-run ``env_kwargs.judge``, else the yaml default. Empty when no judge
-    model is configured."""
+    model is configured. A ``site`` in ``judge.full_endpoint_sites`` has its verifier
+    POST to ``OPENAI_BASE_URL`` as the COMPLETE chat endpoint, so the base URL is
+    completed here; every other judge site appends ``/chat/completions`` itself."""
     model = os.environ.get("WEBHARBOR_V1_JUDGE_MODEL") or str(judge.get("model") or "")
     if not model:
         return {}
     base_url = os.environ.get("WEBHARBOR_V1_JUDGE_BASE_URL") or str(judge.get("base_url") or "")
+    if base_url and site in (judge.get("full_endpoint_sites") or ()):
+        base_url = base_url.rstrip("/") + "/chat/completions"
     key_var = os.environ.get("WEBHARBOR_V1_JUDGE_API_KEY_VAR") or str(
         judge.get("api_key_env_var") or "OPENAI_API_KEY"
     )
@@ -507,6 +512,7 @@ class WebHarborV1Env(LiteBaseEnv, EnvServerResource):
         valid_actions: list[str] | None = _VALID_ACTIONS,
         extra_tools: list[str] | None = _EXTRA_TOOLS,
         judge: dict[str, Any] | None = None,
+        run_package: dict[str, Any] | None = None,
         cursor: bool = True,
     ) -> None:
         self._task_id = task_id
@@ -522,6 +528,7 @@ class WebHarborV1Env(LiteBaseEnv, EnvServerResource):
             valid_actions, env_name=ENV_ID, platform="browser"
         )
         self._judge = {**_JUDGE, **(judge or {})}
+        self._run_package = {**_RUN_PACKAGE, **(run_package or {})}
         requested = list(extra_tools or [])
         self._extra_tool_schemas = type(self).extra_tool_schemas(extra_tools)
         # A deliberately empty GUI enum (bid-only SoM rows) means "no coordinates".
@@ -647,7 +654,9 @@ class WebHarborV1Env(LiteBaseEnv, EnvServerResource):
                 db_name=self._task["db_name"],
                 verify_module=self._task["verify_module"],
                 timeout_s=_VERIFIER_TIMEOUT_S,
-                judge_env=_judge_env(self._judge) if self._task["uses_llm_judge"] else {},
+                judge_env=_judge_env(self._judge, self._task["site"])
+                if self._task["uses_llm_judge"]
+                else {},
                 task=self._task_id,
             ),
         )
@@ -655,6 +664,7 @@ class WebHarborV1Env(LiteBaseEnv, EnvServerResource):
         return float(result["reward"]), {
             "verifier": {
                 "pass": bool(verdict.get("pass")),
+                "reason": verdict.get("reason"),
                 "checks_passed": result["checks_passed"],
                 "checks_failed": result["checks_failed"],
                 "evidence": verdict.get("evidence"),
@@ -667,7 +677,7 @@ class WebHarborV1Env(LiteBaseEnv, EnvServerResource):
     # -----------------------------------------------------------------------
     async def reset(self) -> LiteEnvObservation:
         loop = asyncio.get_event_loop()
-        if self._task["uses_llm_judge"] and not _judge_env(self._judge):
+        if self._task["uses_llm_judge"] and not _judge_env(self._judge, self._task["site"]):
             raise EnvDepsMissingError(
                 what=f"{ENV_ID}@{self._task_id}: its verifier calls an LLM judge "
                 "and no judge model is set",
@@ -763,6 +773,9 @@ class WebHarborV1Env(LiteBaseEnv, EnvServerResource):
                     "instruction": self._task["instruction"],
                     "start_url": self._task["start_url"],
                     "typing_action": typing_action,
+                    # The site's run-package layout (configs/default.yaml
+                    # ``run_package``): keyword arguments of the sidecar's Recorder.
+                    "run_package": self._run_package.get(self._task["site"]) or {},
                     "max_steps": self.max_steps,
                     "viewport": list(self._viewport),
                     "fix_box_color": self._fix_box_color,

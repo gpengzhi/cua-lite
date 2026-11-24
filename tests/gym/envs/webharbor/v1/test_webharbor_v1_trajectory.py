@@ -150,7 +150,8 @@ def test_answer_appends_done_step_and_terminates_agent_done(tmp_path):
     assert done["params"] == {"text": "Added the blue iPhone 12 Pro 128GB.", "success": True}
     assert done["url"] == done["url_after"] == f"{SITE}/bag"
     assert done["observed_text"] == "iPhone 12 Pro 128GB $699.00"
-    assert done["screenshot_before"] == done["screenshot_after"] == "step_001.png"
+    assert done["screenshot_before"] == "step_001.png"
+    assert done["screenshot_after"] == "step_002.png"
     assert traj["terminated"] is True and traj["termination_reason"] == AGENT_DONE
     assert (
         traj["final_answer"] == "Added the blue iPhone 12 Pro 128GB."
@@ -192,6 +193,154 @@ def test_off_origin_steps_are_dropped_and_titles_forward_filled(tmp_path):
     assert [s["title"] for s in steps] == ["Home", "Home"]
 
 
+def test_done_step_carries_a_successful_action_result(tmp_path):
+    """y-combinator's and phet's run-package gates require
+    action_result.success on EVERY step, the done step included; drugs-com
+    checks every step but the done one."""
+    rec = _recorder(tmp_path)
+    rec.record(
+        name="click", arguments={}, error=None, url=f"{SITE}/a", title="A", text="a", png=b"p1"
+    )
+    rec.finish(answer="done", terminated=True)
+    done = rec.trajectory()["steps"][-1]
+    assert done["action_result"] == {"success": True, "error": None, "extracted_content": ""}
+
+
+def test_steps_carry_page_text_of_the_page_they_acted_on(tmp_path):
+    """irs-refund's grader reads the observed page text from step.page_text
+    only (without the key it looks for page_NNN.txt sidecars); the other
+    page_text readers fall back to observed_text, which it copies."""
+    rec = _recorder(tmp_path)
+    rec.record(
+        name="click", arguments={}, error=None, url=f"{SITE}/a", title="A", text="a text", png=b"p1"
+    )
+    rec.finish(answer="done", terminated=True)
+    steps = rec.trajectory()["steps"]
+    assert steps[0]["page_text"] == "welcome"  # the home page before the click
+    assert steps[1]["page_text"] == "a text"  # the done step: the settled page
+
+
+def test_off_mirror_landing_keeps_its_step_but_clamps_url_after(tmp_path):
+    """A click can leave the mirror (the sidecar's guard only stops goto);
+    the contract-engine sites check the origin of every url field, so the kept
+    step reports the page it started from. The return click started off the
+    mirror and is dropped like any off-origin step."""
+    rec = _recorder(tmp_path)
+    rec.record(
+        name="click",
+        arguments={},
+        error=None,
+        url="https://arxiv.org/html/1",
+        title="",
+        text="",
+        png=b"off",
+    )
+    rec.record(
+        name="click", arguments={}, error=None, url=f"{SITE}/b", title="B", text="b", png=b"p2"
+    )
+    rec.finish(answer="back home", terminated=True)
+    traj = rec.trajectory()
+    assert [s["url"] for s in traj["steps"]] == [f"{SITE}/", f"{SITE}/b"]
+    assert traj["steps"][0]["url_after"] == f"{SITE}/"  # clamped from arxiv.org
+    assert traj["final_url"] == f"{SITE}/b"
+
+
+def test_finishing_off_mirror_falls_back_to_the_last_mirror_page(tmp_path):
+    """arxiv's gate requires every step's url on the loopback, the done step's
+    included: an episode that ends off the mirror reports its last mirror page
+    as final_url (and the done step built from it), not the browser's URL."""
+    rec = _recorder(tmp_path)
+    rec.record(
+        name="click", arguments={}, error=None, url=f"{SITE}/a", title="A", text="a", png=b"p1"
+    )
+    rec.record(
+        name="click",
+        arguments={},
+        error=None,
+        url="https://arxiv.org/html/1",
+        title="",
+        text="",
+        png=b"off",
+    )
+    rec.finish(answer="answered off-site", terminated=True)
+    traj = rec.trajectory()
+    assert traj["final_url"] == f"{SITE}/a"
+    assert [s["url"] for s in traj["steps"]] == [f"{SITE}/", f"{SITE}/a", f"{SITE}/a"]
+    assert all(s["url_after"] == f"{SITE}/a" for s in traj["steps"])
+
+
+def test_screenshot_refs_at_root_prefixes_refs_and_keeps_files_under_screenshots(
+    tmp_path,
+):
+    """craigslist's grader resolves refs against the run-dir ROOT
+    (run/<value>); every other site requires the bare name. The files,
+    the done step's materialized after-shot included, stay under
+    screenshots/."""
+    rec = Recorder(
+        run_dir=tmp_path / "run",
+        port=40001,
+        task="t",
+        task_id="Craigslist--3",
+        start_url=f"{SITE}/",
+        max_steps=5,
+        typing_action="type",
+        screenshot_refs_at_root=True,
+    )
+    rec.start(url=f"{SITE}/", title="Home", text="home", png=b"png0")
+    rec.record(
+        name="click", arguments={}, error=None, url=f"{SITE}/a", title="A", text="a", png=b"p1"
+    )
+    rec.finish(answer="done", terminated=True)
+    rec.write(cookies=[])
+    traj = json.loads((tmp_path / "run" / "trajectory.json").read_text())
+    refs = [s[field] for s in traj["steps"] for field in ("screenshot_before", "screenshot_after")]
+    assert refs == [f"screenshots/step_00{i}.png" for i in (0, 1, 1, 2)]
+    assert all((tmp_path / "run" / ref).is_file() for ref in refs)
+    assert (tmp_path / "run" / refs[-1]).read_bytes() == b"p1"  # the done after-shot
+
+
+def test_unique_screenshot_names_give_every_step_its_own_copies(tmp_path):
+    """phet's gate requires the before/after names of ALL steps to be
+    pairwise unique (drugs-com's continuity wants them chained, hence the
+    per-site flag): write() gives every step its own copies of its two
+    states, named the way phet's own builder names them."""
+    rec = Recorder(
+        run_dir=tmp_path / "run",
+        port=40001,
+        task="t",
+        task_id="PhET Interactive Simulations--1",
+        start_url=f"{SITE}/",
+        max_steps=5,
+        typing_action="type",
+        unique_screenshot_names=True,
+    )
+    rec.start(url=f"{SITE}/", title="Home", text="home", png=b"png0")
+    rec.record(
+        name="click", arguments={}, error=None, url=f"{SITE}/a", title="A", text="a", png=b"p1"
+    )
+    rec.finish(answer="done", terminated=True)
+    rec.write(cookies=[])
+    traj = json.loads((tmp_path / "run" / "trajectory.json").read_text())
+    shots = tmp_path / "run" / "screenshots"
+    click, done = traj["steps"]
+    assert (click["screenshot_before"], click["screenshot_after"]) == (
+        "step_000_before.png",
+        "step_000_after.png",
+    )
+    assert (done["screenshot_before"], done["screenshot_after"]) == (
+        "step_001_before.png",
+        "step_001_after.png",
+    )
+    assert (shots / click["screenshot_before"]).read_bytes() == b"png0"
+    # The click's after, the done step's before and its materialized after all
+    # carry the settled page's frame.
+    assert (shots / click["screenshot_after"]).read_bytes() == b"p1"
+    assert (shots / done["screenshot_before"]).read_bytes() == b"p1"
+    assert (shots / done["screenshot_after"]).read_bytes() == b"p1"
+    # The per-state files stay for the verifiers that walk screenshots/.
+    assert (shots / "step_000.png").read_bytes() == b"png0"
+
+
 def test_no_on_origin_step_falls_back_to_start_url_with_the_reset_screenshot(tmp_path):
     """Like upstream's placeholder, the fallback step carries screenshots:
     verifiers' screenshot checks fail any step without them."""
@@ -211,9 +360,11 @@ def test_no_on_origin_step_falls_back_to_start_url_with_the_reset_screenshot(tmp
     assert rec.trajectory()["steps"] == [
         {
             "url": f"{SITE}/",
+            "url_before": f"{SITE}/",
             "params": {},
             "screenshot_before": "step_000.png",
             "screenshot_after": "step_000.png",
+            "page_text": "",
             "step": 0,
         }
     ]
@@ -244,6 +395,61 @@ def test_write_emits_trajectory_screenshots_and_browser_state(tmp_path):
     assert (run_dir / "screenshots" / "step_001.png").read_bytes() == b"png1"
     # The shape cvs verifiers read the signed session from.
     assert json.loads((run_dir / "browser-state.json").read_text()) == {"cookies": cookies}
+
+
+def test_trajectory_carries_run_kind_and_per_step_url_before(tmp_path):
+    """Upstream's run-package contract: a non-empty run_kind label and, on every
+    step, url_before beside url/url_after (phet's run-package gate requires all
+    three loopback; the contract-engine sites check their origin)."""
+    rec = _recorder(tmp_path)
+    rec.record(
+        name="click", arguments={}, error=None, url=f"{SITE}/a", title="A", text="a", png=b"p1"
+    )
+    rec.finish(answer="done", terminated=True)
+    traj = rec.trajectory()
+    assert traj["run_kind"] == "browser"
+    steps = traj["steps"]
+    assert [s["url_before"] for s in steps] == [s["url"] for s in steps]
+    assert steps[0]["url_before"] == f"{SITE}/"
+
+
+def test_capture_downloads_moves_files_into_the_run_package(tmp_path):
+    """Chromium leaves downloads in the instance's private dir, which dies with
+    the browser; the run package carries the finished files (a .crdownload in
+    flight is skipped) for the verifiers that check them."""
+    rec = _recorder(tmp_path)
+    dl = tmp_path / "chromium-downloads"
+    dl.mkdir()
+    (dl / "citation.bib").write_text("@article{x}")
+    (dl / "growing.crdownload").write_bytes(b"\x00")
+    assert rec.capture_downloads(dl) == ["citation.bib"]
+    assert (tmp_path / "run" / "downloads" / "citation.bib").read_text() == "@article{x}"
+    assert not (tmp_path / "run" / "downloads" / "growing.crdownload").exists()
+    # No directory (a fresh instance's dir): nothing copied.
+    assert rec.capture_downloads(tmp_path / "no-such-dir") == []
+
+
+def test_done_step_closes_with_one_more_screenshot_state(tmp_path):
+    """drugs-com's screenshot_sequence demands continuity AND
+    len(unique_names) == len(steps) + 1: the done step must introduce the
+    post-answer capture as a NEW state, which write() materializes from the
+    settled last frame."""
+    rec = _recorder(tmp_path)
+    rec.record(
+        name="click", arguments={}, error=None, url=f"{SITE}/a", title="A", text="a", png=b"p1"
+    )
+    rec.finish(answer="done", terminated=True)
+    rec.write(cookies=[])
+    traj = json.loads((tmp_path / "run" / "trajectory.json").read_text())
+    steps = traj["steps"]
+    names = {n for s in steps for n in (s["screenshot_before"], s["screenshot_after"])}
+    assert len(names) == len(steps) + 1
+    assert all(
+        steps[i - 1]["screenshot_after"] == steps[i]["screenshot_before"]
+        for i in range(1, len(steps))
+    )
+    final_shot = tmp_path / "run" / "screenshots" / steps[-1]["screenshot_after"]
+    assert final_shot.read_bytes() == b"p1"
 
 
 def test_refresh_adopts_settled_state_for_final_fields(tmp_path):
@@ -285,3 +491,116 @@ def test_refresh_adopts_settled_state_for_final_fields(tmp_path):
     steps = rec.trajectory()["steps"]
     assert steps[-1]["url"] == f"{SITE}/a?loaded"
     assert steps[-1]["observed_text"] == "settled content"
+
+
+def test_action_vocabulary_drops_wait_and_rewrites_the_navigation_it_caused(tmp_path):
+    """drugs-com's browser_action_protocol accepts only the browser-use-style
+    vocabulary its own builder projects onto: a wait that left the URL
+    unchanged is dropped, its after-state folding into the previous step's, a
+    press that moved the page is recorded as the navigate it caused, and input
+    steps stay."""
+    rec = Recorder(
+        run_dir=tmp_path / "run",
+        port=40001,
+        task="t",
+        task_id="Drugs.com--10",
+        start_url=f"{SITE}/",
+        max_steps=5,
+        typing_action="input",
+        action_vocabulary=["click", "input", "scroll", "navigate", "go_back", "done"],
+    )
+    rec.start(url=f"{SITE}/", title="Home", text="home", png=b"png0")
+    rec.record(
+        name="click",
+        arguments={},
+        error=None,
+        url=f"{SITE}/search",
+        title="Search",
+        text="search box",
+        png=b"png1",
+    )
+    rec.record(
+        name="type",
+        arguments={"text": "ibuprofen"},
+        error=None,
+        url=f"{SITE}/search",
+        title="Search",
+        text="",
+        png=b"png2",
+    )
+    rec.record(
+        name="key",
+        arguments={"keys": ["ENTER"]},
+        error=None,
+        url=f"{SITE}/search?q=ibuprofen",
+        title="Results",
+        text="results",
+        png=b"png3",
+    )
+    rec.record(
+        name="wait",
+        arguments={"duration": 1.0},
+        error=None,
+        url=f"{SITE}/search?q=ibuprofen",
+        title="Results",
+        text="settled results",
+        png=b"png4",
+    )
+    rec.finish(answer="The dosage is X", terminated=True)
+    rec.write(cookies=[])
+    traj = json.loads((tmp_path / "run" / "trajectory.json").read_text())
+    steps = traj["steps"]
+    assert [s["action"] for s in steps] == ["click", "input", "navigate", "done"]
+    navigate = steps[2]
+    assert navigate["params"] == {"url": f"{SITE}/search?q=ibuprofen"}
+    assert navigate["url_after"] == f"{SITE}/search?q=ibuprofen"
+    # screenshot_sequence over the surviving steps: continuity + one more state.
+    names = [s[f] for s in steps for f in ("screenshot_before", "screenshot_after")]
+    assert len(set(names)) == len(steps) + 1
+    assert all(
+        steps[i - 1]["screenshot_after"] == steps[i]["screenshot_before"]
+        for i in range(1, len(steps))
+    )
+    # The dropped wait's after-state is the navigate's (like refresh() folds a
+    # turn's settle), so the chain keeps the settled frame and text: the done
+    # step starts from it, and its materialized after-shot repeats it.
+    assert navigate["observed_text_after"] == "settled results"
+    shots = tmp_path / "run" / "screenshots"
+    assert navigate["screenshot_after"] == steps[-1]["screenshot_before"] == "step_004.png"
+    assert (shots / steps[-1]["screenshot_after"]).read_bytes() == b"png4"
+    # The press's unsettled frame stays on disk, unreferenced.
+    assert (shots / "step_003.png").read_bytes() == b"png3"
+
+
+def test_action_vocabulary_records_a_settling_wait_as_the_navigation(tmp_path):
+    """A wait during whose settle the page moved (refresh adopts the settled
+    URL as the step's after-state) is the navigation it caused, not a dropped
+    no-op — the case every drugs-com turn with a trailing wait hits."""
+    rec = Recorder(
+        run_dir=tmp_path / "run",
+        port=40001,
+        task="t",
+        task_id="Drugs.com--10",
+        start_url=f"{SITE}/",
+        max_steps=5,
+        typing_action="input",
+        action_vocabulary=["click", "input", "scroll", "navigate", "go_back", "done"],
+    )
+    rec.start(url=f"{SITE}/search", title="Search", text="box", png=b"png0")
+    rec.record(
+        name="wait",
+        arguments={"duration": 1.0},
+        error=None,
+        url=f"{SITE}/search",
+        title="Search",
+        text="loading",
+        png=b"png1",
+    )
+    rec.refresh(
+        url=f"{SITE}/search?q=ibuprofen", title="Results", text="results", png=b"png1 settled"
+    )
+    rec.finish(answer="The dosage is X", terminated=True)
+    steps = rec.trajectory()["steps"]
+    assert [s["action"] for s in steps] == ["navigate", "done"]
+    assert steps[0]["params"] == {"url": f"{SITE}/search?q=ibuprofen"}
+    assert steps[0]["url_after"] == f"{SITE}/search?q=ibuprofen"

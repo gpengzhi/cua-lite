@@ -35,10 +35,16 @@ host (main.py) ──HTTP :26xxx──▶ site container  wildawm/webharbor:<sit
   can only reach the task's mirror: `goto`/`navigate` elsewhere is a model-visible action
   error, and a Chromium policy blocks every other host and `file://`.
 * **End** (`response`, `terminate` or the step budget): the sidecar writes the verifier run
-  dir (`runtime/trajectory.py`, WebHarbor's `trajectory.json` schema); the host copies it and
+  dir (`runtime/trajectory.py`: WebHarbor's `trajectory.json` schema, `screenshots/`,
+  `downloads/` and `browser-state.json`); the host copies it and
   the task's `tests/` into the site container and runs `runtime/grade.py` there. That is
   upstream's `tests/test.sh` minus `build_trajectory.py`: seed and live DBs into the run
   dir, rebuild `verify/`, the `docker` stand-in, run `verify_<n>.py`, parse its verdict.
+  Every step also carries `page_text` (the observed text, under the name irs-refund's
+  grader reads), the closing `done` step a successful `action_result`, and off-mirror
+  pages stay out of the URL evidence. craigslist, phet-simulations and drugs-com need
+  their own run-package layout (`env_kwargs.run_package`, see `Recorder` in
+  `runtime/trajectory.py`).
 * **Close**: remove both containers. The sidecar dies with the site container's PID
   namespace even if the env-server crashes; only the site container is reaper-visible.
 
@@ -96,6 +102,12 @@ export WEBHARBOR_V1_JUDGE_API_KEY_VAR=MY_JUDGE_KEY   # name of the variable hold
 
 The key reaches only the grader process (`docker exec -e OPENAI_API_KEY`, by name). Or
 skip those tasks with `not m.others['uses_llm_judge']`.
+
+The verifiers disagree on the `OPENAI_BASE_URL` convention: versus and merriam-webster
+POST to the URL as the complete chat endpoint, while every other judge site appends
+`/chat/completions` itself. The env completes the base URL for those two sites
+(`judge.full_endpoint_sites` in the config), so a single
+`WEBHARBOR_V1_JUDGE_BASE_URL` (the `/v1` base form) serves all of them.
 
 `make_kwargs.step_timeout` (default 420 s) must cover the terminal step's three stages:
 the finalize RPC, two `docker cp`s, and the verifier run (`verifier_timeout_s` + 60 s

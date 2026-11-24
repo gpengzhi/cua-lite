@@ -66,13 +66,14 @@ class _Driver:
 class _Instance:
     """The per-episode browser instance fields browser_server touches."""
 
-    def __init__(self) -> None:
+    def __init__(self, download_dir: Path) -> None:
         self.driver = _Driver()
         self.lock = threading.Lock()
         self.last_active = 0.0
         self.answer: str | None = None
         self.step_count = 0
         self.max_steps = 50
+        self.download_dir = download_dir
 
 
 def _frame(kind: str, inst: _Instance) -> str:
@@ -120,7 +121,7 @@ def _stand_in_server(inst: _Instance) -> types.SimpleNamespace:
 def sidecar(tmp_path, monkeypatch):
     """browser_server mid-episode on the home page, its settle delay landing
     whatever the turn's last action left pending."""
-    inst = _Instance()
+    inst = _Instance(tmp_path / "chromium-downloads")  # left nonexistent: no downloads
     monkeypatch.setenv("WH_PORT", str(SITE_PORT))
     monkeypatch.setenv("WH_RUN_DIR", str(tmp_path / "run"))  # /reset clears it
     monkeypatch.setenv("WEBVOYAGER_SERVER_DIR", str(tmp_path))
@@ -250,6 +251,31 @@ def test_reset_records_text_entry_under_the_tasks_typing_name(sidecar):
     assert step["action"] == "input" and step["params"] == {"text": "alice.j@test.com"}
 
 
+def test_reset_hands_the_sites_run_package_layout_to_the_recorder(sidecar):
+    """The host resolves the task site's run-package layout
+    (configs/default.yaml ``run_package``) and /reset passes it to the
+    recorder as keyword arguments; a layout key it leaves out keeps the
+    recorder's default."""
+    bs, _recorder = sidecar
+    bs.reset(
+        {
+            "start_url": f"{SITE}/",
+            "task_ques": "Find the dosage",
+            "upstream_task_id": "Drugs.com--10",
+            "max_steps": 50,
+            "typing_action": "input",
+            "run_package": {
+                "screenshot_refs_at_root": True,
+                "action_vocabulary": ["click", "input", "done"],
+            },
+        }
+    )
+    recorder = bs._episode["recorder"]
+    assert recorder.screenshot_refs_at_root is True
+    assert recorder.unique_screenshot_names is False
+    assert recorder.action_vocabulary == frozenset({"click", "input", "done"})
+
+
 def test_finalize_writes_the_browsers_cookies(sidecar):
     """cvs verifiers read the signed-in session from the run dir's
     browser-state.json, as upstream's harness dumps it."""
@@ -259,3 +285,19 @@ def test_finalize_writes_the_browsers_cookies(sidecar):
     bs.finalize()
     state = json.loads((recorder.run_dir / "browser-state.json").read_text())
     assert state == {"cookies": cookies}
+
+
+def test_finalize_copies_downloaded_files_into_the_run_package(sidecar, tmp_path):
+    """Chromium leaves the episode's downloads in the instance's private dir,
+    which dies with the browser; verifiers check them from run_dir/downloads
+    (dblp matches *.bib against digests)."""
+    bs, recorder = sidecar
+    dl = tmp_path / "chromium-downloads"
+    dl.mkdir()
+    (dl / "citation.bib").write_text("@article{x}")
+    (dl / "growing.crdownload").write_bytes(b"\x00")
+    bs.wv._instances[IID].download_dir = dl
+    summary = bs.finalize()
+    assert summary["downloads"] == ["citation.bib"]
+    assert (recorder.run_dir / "downloads" / "citation.bib").read_text() == "@article{x}"
+    assert not (recorder.run_dir / "downloads" / "growing.crdownload").exists()
