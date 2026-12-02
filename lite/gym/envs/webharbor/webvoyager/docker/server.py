@@ -753,8 +753,18 @@ def _active_or_last_element(inst: _Instance):
     return inst.last_element
 
 
+#: Wire button spellings a coordinate click accepts, mapped to the W3C pointer
+#: button codes selenium's ``PointerActions.click(button=...)`` takes.
+_CLICK_BUTTON_CODES = {"left": 0, "middle": 1, "right": 2}
+
+
 def _exec_action_click(
-    inst: _Instance, element: Any, point: tuple[int, int] | None = None
+    inst: _Instance,
+    element: Any,
+    point: tuple[int, int] | None = None,
+    *,
+    button: str = "left",
+    clicks: int = 1,
 ) -> None:
     """Click ``element``, at ``point`` when the model chose one.
 
@@ -783,6 +793,12 @@ def _exec_action_click(
     ``last_cursor`` follows the same rule, because it draws the cursor overlay
     the model sees next turn: the pixel actually clicked, not the element centre
     the coordinate was silently snapped to.
+
+    ``button`` and ``clicks`` ride the coordinate click: one W3C press-release
+    per click in a single action sequence with no pause between them -- the
+    shape selenium's own ``double_click`` is built from -- so the browser
+    registers a genuine multi-click (``dblclick`` fires, a triple click selects
+    the whole field).
     """
     driver = inst.driver
     driver.execute_script("arguments[0].setAttribute('target', '_self')", element)
@@ -793,7 +809,9 @@ def _exec_action_click(
             inst.last_cursor = center
     else:
         actions = ActionBuilder(driver)
-        actions.pointer_action.move_to_location(point[0], point[1]).click()
+        pointer = actions.pointer_action.move_to_location(point[0], point[1])
+        for _ in range(clicks):
+            pointer.click(button=_CLICK_BUTTON_CODES[button])
         actions.perform()
         inst.last_cursor = point
     inst.last_element = element
@@ -941,6 +959,34 @@ def _websyn_health() -> dict[str, Any]:
         }
 
 
+#: Scroll ``pixels`` along ``axis`` ("x"/"y") the way a wheel at the model's
+#: pixel would. Starting at the element that pixel hit (null without one), the
+#: first user-scrollable container (overflow auto/scroll) that actually moves
+#: takes the scroll; one already at its end hands it on to its ancestors, as
+#: browser scroll chaining does. The viewport is the fallback. Returns "pane"
+#: or "window" for the executed action's record.
+_SCROLL_JS = """
+const [start, pixels, axis] = arguments;
+const horizontal = axis === "x";
+const delta = horizontal ? {left: pixels, top: 0} : {left: 0, top: pixels};
+const position = (node) => (horizontal ? node.scrollLeft : node.scrollTop);
+for (let node = start; node && node !== document.scrollingElement; node = node.parentElement) {
+  const style = window.getComputedStyle(node);
+  const overflow = horizontal ? style.overflowX : style.overflowY;
+  if (overflow !== "auto" && overflow !== "scroll") {
+    continue;
+  }
+  const before = position(node);
+  node.scrollBy({...delta, behavior: "instant"});
+  if (position(node) !== before) {
+    return "pane";
+  }
+}
+window.scrollBy(delta);
+return "window";
+"""
+
+
 # ---------------------------------------------------------------------------
 # Action translation
 # ---------------------------------------------------------------------------
@@ -976,7 +1022,18 @@ def _execute_action(inst: _Instance, name: str, args: dict[str, Any]) -> dict[st
             element = _element_from_coordinate(driver, coordinate)
             if element is None:
                 raise ValueError(f"no element at coordinate {coordinate}")
-        _exec_action_click(inst, element, point)
+        # Validated once the overlay holds the aim, like any other refused
+        # click: a modifier the click cannot execute refuses instead of
+        # degrading to a plain left single click.
+        button = args.get("button", "left")
+        clicks = args.get("clicks", 1)
+        if not isinstance(button, str) or button not in _CLICK_BUTTON_CODES:
+            raise ValueError(f"click: unsupported mouse button {button!r}")
+        if type(clicks) is not int or clicks not in (1, 2, 3):
+            raise ValueError(f"click: clicks must be 1, 2, or 3, got {clicks!r}")
+        if point is None and (button, clicks) != ("left", 1):
+            raise ValueError("click: button/clicks need a coordinate, not an index")
+        _exec_action_click(inst, element, point, button=button, clicks=clicks)
 
     elif name == "input":
         text = str(args.get("text", ""))
@@ -1025,33 +1082,42 @@ def _execute_action(inst: _Instance, name: str, args: dict[str, Any]) -> dict[st
 
     elif name == "scroll":
         if "down" in args or "pages" in args:
-            down = bool(args.get("down", True))
-            pages = abs(float(args.get("pages", 1.0) or 1.0))
+            # Browser/SoM shape: viewport pages at page level, fractions
+            # honoured (the schema advertises "e.g. 0.5").
+            down = args.get("down", True)
+            pages = args.get("pages", 1.0)
+            if not isinstance(down, bool):
+                raise ValueError(f"scroll: down must be a boolean, got {down!r}")
+            if type(pages) not in (int, float) or not math.isfinite(pages) or pages <= 0:
+                raise ValueError(f"scroll: pages must be a positive number, got {pages!r}")
             viewport_h = driver.execute_script(
                 "return window.innerHeight || document.documentElement.clientHeight || 768;"
             )
-            pixels = max(1.0, pages) * float(viewport_h or 768)
+            pixels = pages * float(viewport_h or 768)
             driver.execute_script("window.scrollBy(0, arguments[0]);", pixels if down else -pixels)
+            out["scroll_target"] = "window"
         else:
+            # Desktop shape: the named pixel picks what scrolls (``_SCROLL_JS``),
+            # so a malformed pixel is the model's error, not a quiet window scroll.
             direction = str(args.get("direction", "down")).lower()
-            amount = int(args.get("amount", 3) or 3)
+            amount = args.get("amount", 3)
+            if direction not in {"up", "down", "left", "right"}:
+                raise ValueError(f"scroll: unsupported direction {direction!r}")
+            if type(amount) is not int or amount < 1:
+                raise ValueError(f"scroll: amount must be a positive integer, got {amount!r}")
+            element = None
             coordinate = args.get("coordinate")
             if coordinate is not None:
-                try:
-                    inst.last_cursor = _norm_coord_to_viewport(driver, coordinate)
-                    element = _element_from_coordinate(driver, coordinate)
-                    if element is not None:
-                        driver.execute_script("arguments[0].focus();", element)
-                        inst.last_element = element
-                except Exception:
-                    pass
+                inst.last_cursor = _norm_coord_to_viewport(driver, coordinate)
+                element = _element_from_coordinate(driver, coordinate)
+                if element is not None:
+                    driver.execute_script("arguments[0].focus();", element)
+                    inst.last_element = element
             sign = -1 if direction in {"up", "left"} else 1
             axis = "x" if direction in {"left", "right"} else "y"
-            pixels = max(1, amount) * 100
-            if axis == "x":
-                driver.execute_script("window.scrollBy(arguments[0], 0);", sign * pixels)
-            else:
-                driver.execute_script("window.scrollBy(0, arguments[0]);", sign * pixels)
+            out["scroll_target"] = driver.execute_script(
+                _SCROLL_JS, element, sign * amount * 100, axis
+            )
         time.sleep(3)
 
     elif name == "key":

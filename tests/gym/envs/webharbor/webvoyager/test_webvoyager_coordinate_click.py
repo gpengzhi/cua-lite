@@ -84,8 +84,8 @@ class _PointerActions:
         self._log.append(("move_by", dx, dy))
         return self
 
-    def click(self, element: Any = None, **_: Any) -> _PointerActions:
-        self._log.append(("pointer_click", element))
+    def click(self, element: Any = None, button: int = 0, **_: Any) -> _PointerActions:
+        self._log.append(("pointer_click", element, button))
         return self
 
     def pointer_down(self, **_: Any) -> _PointerActions:
@@ -131,12 +131,26 @@ class _Driver:
     def execute_script(self, script: str, *args: Any) -> Any:
         if "window.innerWidth" in script:
             return list(VIEWPORT)
+        if "window.innerHeight" in script:
+            return VIEWPORT[1]
         if "elementFromPoint" in script:
             self._log.append(("element_from_point", args[0], args[1]))
             return self._element_at_point
         if "getBoundingClientRect" in script:
             return list(ELEMENT_CENTRE)
         if "setAttribute" in script:
+            return None
+        if ".focus()" in script:
+            self._log.append(("focus", args[0]))
+            return None
+        # The steering walk (``_SCROLL_JS``): the JS decides which node
+        # scrolls, so the fake records the call and answers "pane". The real
+        # walk is verified live against a page with an inner pane.
+        if "scrollingElement" in script:
+            self._log.append(("scroll_walk", *args))
+            return "pane"
+        if "window.scrollBy" in script:
+            self._log.append(("window_scroll", *args))
             return None
         raise AssertionError(f"unexpected script: {script[:80]}")
 
@@ -247,6 +261,204 @@ def test_the_overlay_survives_a_coordinate_click_that_could_not_run(monkeypatch,
         "a coordinate click that failed must still show the model where it "
         f"aimed; the overlay is at {inst.last_cursor}"
     )
+
+
+# --- click modifiers: button and clicks ---------------------------------------
+#
+# The server used to accept ``button`` and ``clicks`` and silently execute a
+# plain left single click: measured across the webharbor.v1 eval runs, 383
+# multi-clicks, 22 right-clicks and 1 middle-click (Qwen/gpt harness runs)
+# plus 7,868 multi-clicks (Fara1.5 runs) all executed as one left click, each
+# reported as a successful action. The tests here hold the two halves of the
+# fix: modifiers reach the pointer API, and garbage modifiers refuse loudly.
+
+
+def test_a_right_click_dispatches_the_right_button_code(monkeypatch, tmp_path) -> None:
+    server, inst, log, _ = _setup(monkeypatch, tmp_path)
+
+    server._execute_action(inst, "click", {"coordinate": COORDINATE, "button": "right"})
+
+    assert [e for e in log if e[0] == "pointer_click"] == [("pointer_click", None, 2)], (
+        f"button=right must dispatch W3C button code 2, got {list(log)}"
+    )
+    assert ("move_to_location", PIXEL[0], PIXEL[1]) in log
+    assert "element_click" not in log.names()
+    assert inst.last_cursor == PIXEL
+
+
+def test_a_multi_click_dispatches_that_many_press_release_pairs(monkeypatch, tmp_path) -> None:
+    """One action sequence, N back-to-back clicks: the shape selenium's own
+    ``double_click`` is built from, so the browser registers a genuine rapid
+    multi-click rather than N unrelated single clicks."""
+    for clicks in (2, 3):
+        server, inst, log, _ = _setup(monkeypatch, tmp_path)
+
+        server._execute_action(inst, "click", {"coordinate": COORDINATE, "clicks": clicks})
+
+        got = [e for e in log if e[0] == "pointer_click"]
+        assert got == [("pointer_click", None, 0)] * clicks, (clicks, list(log))
+        assert log.names().count("perform") == 1, (
+            f"a multi-click is one rapid sequence, not {log.names().count('perform')} performs"
+        )
+        assert inst.last_cursor == PIXEL
+
+
+def test_an_index_click_refuses_modifiers(monkeypatch, tmp_path) -> None:
+    """An index click is ``element.click()``, which cannot express a button or a
+    repeat, so modifiers refuse there rather than silently becoming one left
+    click. (The SoM ``click`` schema has no modifiers; this holds the server's
+    own contract.)"""
+    server, inst, log, _ = _setup(monkeypatch, tmp_path)
+    inst.web_eles = [_Element(log, "by-index")]
+
+    with pytest.raises(ValueError, match="need a coordinate"):
+        server._execute_action(inst, "click", {"index": 0, "button": "right", "clicks": 2})
+
+    assert "element_click" not in log.names()
+    assert "perform" not in log.names()
+
+
+def test_bad_button_or_clicks_is_a_model_visible_error(monkeypatch, tmp_path) -> None:
+    """A modifier the executor cannot honour must refuse, never silently
+    downgrade -- the reported action and the executed one have to match."""
+    for bad in (
+        {"button": "sideways"},
+        {"button": 2},
+        {"clicks": 4},
+        {"clicks": True},
+        {"clicks": "2"},
+    ):
+        server, inst, log, _ = _setup(monkeypatch, tmp_path)
+
+        with pytest.raises(ValueError):
+            server._execute_action(inst, "click", {"coordinate": COORDINATE, **bad})
+
+        assert "perform" not in log.names(), f"a refused modifier still clicked: {list(log)}"
+        assert "element_click" not in log.names()
+
+
+def test_the_overlay_survives_a_click_with_a_bad_modifier(monkeypatch, tmp_path) -> None:
+    """A named pixel with a garbage modifier still shows where the model aimed,
+    like any other refused click."""
+    server, inst, log, _ = _setup(monkeypatch, tmp_path)
+
+    with pytest.raises(ValueError, match="unsupported mouse button"):
+        server._execute_action(inst, "click", {"coordinate": COORDINATE, "button": "sideways"})
+
+    assert inst.last_cursor == PIXEL
+
+
+# --- scroll: the named pixel chooses what scrolls ------------------------------
+#
+# The scroll branch used the coordinate only for the cursor overlay and the
+# focus, then scrolled the WINDOW unconditionally -- measured on a page with
+# an inner pane: a scroll aimed at the pane scrolled the page (window.scrollY
+# 0->300) while pane.scrollTop stayed 0, reported as a successful action. Now
+# the scroll rides the same pixel: the steering walk (_SCROLL_JS) scrolls the
+# nearest container around the hit element that can still move that way, the
+# window is the fallback, and the executed action records which target took
+# it. The walk itself is JS, so these fakes hold the Python plumbing; the
+# target choice is verified live against a real browser.
+
+
+def test_a_scroll_at_a_coordinate_targets_the_element_there(monkeypatch, tmp_path) -> None:
+    server, inst, log, element = _setup(monkeypatch, tmp_path)
+
+    out = server._execute_action(
+        inst, "scroll", {"direction": "down", "amount": 3, "coordinate": COORDINATE}
+    )
+
+    assert [e for e in log if e[0] == "scroll_walk"] == [("scroll_walk", element, 300, "y")], (
+        f"the scroll must ride the element the pixel hit: {list(log)}"
+    )
+    assert out["scroll_target"] == "pane"
+    assert inst.last_cursor == PIXEL, "the overlay still shows where the model aimed"
+    assert inst.last_element is element, "the focus still follows the named pixel"
+
+
+def test_a_scroll_without_a_coordinate_gives_the_walk_no_start(monkeypatch, tmp_path) -> None:
+    server, inst, log, _ = _setup(monkeypatch, tmp_path)
+
+    server._execute_action(inst, "scroll", {"direction": "down", "amount": 3})
+
+    assert [e for e in log if e[0] == "scroll_walk"] == [("scroll_walk", None, 300, "y")], (
+        f"a coordinate-less scroll hands the walk a null target: {list(log)}"
+    )
+
+
+def test_a_horizontal_scroll_walks_the_x_axis(monkeypatch, tmp_path) -> None:
+    server, inst, log, element = _setup(monkeypatch, tmp_path)
+
+    server._execute_action(
+        inst, "scroll", {"direction": "right", "amount": 2, "coordinate": COORDINATE}
+    )
+
+    assert ("scroll_walk", element, 200, "x") in log, f"got {list(log)}"
+
+
+def test_a_scroll_up_inverts_the_pixels(monkeypatch, tmp_path) -> None:
+    server, inst, log, _ = _setup(monkeypatch, tmp_path)
+
+    server._execute_action(
+        inst, "scroll", {"direction": "up", "amount": 2, "coordinate": COORDINATE}
+    )
+
+    walk = [e for e in log if e[0] == "scroll_walk"]
+    assert walk and walk[0][2] == -200, f"up must negate: {walk}"
+
+
+def test_scroll_amount_and_direction_refuse_instead_of_silently_correcting(
+    monkeypatch, tmp_path
+) -> None:
+    """amount=0 used to become 3, a negative became 1, an unknown direction
+    silently scrolled down, and a malformed pixel silently scrolled the window."""
+    for bad in (
+        {"direction": "diagonal"},
+        {"amount": 0},
+        {"amount": -2},
+        {"amount": True},
+        {"amount": "3"},
+        {"coordinate": [float("nan"), 600]},
+    ):
+        server, inst, log, _ = _setup(monkeypatch, tmp_path)
+
+        with pytest.raises(ValueError):
+            server._execute_action(inst, "scroll", {"coordinate": COORDINATE, **bad})
+
+        assert not [e for e in log if e[0] in ("scroll_walk", "window_scroll")], (
+            f"a refused scroll must not scroll: {bad} {list(log)}"
+        )
+
+
+def test_scroll_pages_are_honoured_fractionally(monkeypatch, tmp_path) -> None:
+    """pages=0.5 used to clamp to a full viewport page via max(1.0, pages)."""
+    server, inst, log, _ = _setup(monkeypatch, tmp_path)
+
+    out = server._execute_action(inst, "scroll", {"down": True, "pages": 0.5})
+
+    assert [e for e in log if e[0] == "window_scroll"] == [
+        ("window_scroll", 0.5 * VIEWPORT[1])
+    ], f"half a page must stay half: {list(log)}"
+    assert out["scroll_target"] == "window"
+
+
+def test_scroll_pages_and_down_refuse_garbage(monkeypatch, tmp_path) -> None:
+    """pages=0 used to silently become a full page; a non-boolean down was
+    truthy-coerced (so down="no" scrolled DOWN)."""
+    for bad in (
+        {"down": True, "pages": 0},
+        {"down": True, "pages": -1},
+        {"down": "no", "pages": 1},
+        {"down": True, "pages": "1"},
+    ):
+        server, inst, log, _ = _setup(monkeypatch, tmp_path)
+
+        with pytest.raises(ValueError):
+            server._execute_action(inst, "scroll", bad)
+
+        assert not [e for e in log if e[0] in ("scroll_walk", "window_scroll")], (
+            f"a refused scroll must not scroll: {bad} {list(log)}"
+        )
 
 
 # --- the sibling action with the same rule -----------------------------------
@@ -416,11 +628,9 @@ def test_every_coordinate_action_is_covered_by_this_file() -> None:
         "the set of coordinate-taking actions changed; check the new one honours "
         "the named pixel and add it here"
     )
-    # ``scroll`` is in that set but only partly honours its coordinate, and the
-    # guard above cannot see the difference: it uses the pixel for last_cursor
-    # and to focus the element there, then scrolls the WINDOW regardless, so a
-    # coordinate aimed at an inner scrollable pane scrolls the page instead
-    # (measured: window.scrollY 0->300 while pane.scrollTop stayed 0). Steering
-    # the scroll by coordinate needs a nearest-scrollable-ancestor walk and
-    # would change behaviour for every env that ships `scroll`, so it is called
-    # out here rather than silently folded into this change.
+    # ``scroll`` is in that set and honours its coordinate through the steering
+    # walk in ``_SCROLL_JS``: the nearest container around the element the pixel
+    # hit that can still move that way scrolls, the window is only the fallback.
+    # The AST guard above cannot see into that JS, so the choice of target is
+    # held by this file's scroll section (the plumbing) and by the live pane
+    # check (the walk itself).
