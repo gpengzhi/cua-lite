@@ -1,0 +1,49 @@
+# Fara1.5 computer-use (coord) rollout eval on WebHarbor v1 (webvoyager subset).
+#
+# v1 is the 153-site WebHarbor release: every episode owns a container pair
+# (fresh per-site image + browser sidecar, fresh seed database), so mutating
+# tasks are safe to run in parallel and site state cannot leak across tasks.
+# Grading runs inside the site container via each task's own verifier
+# (reward 1.0/0.0 from its verdict), NOT the GPT judge of
+# webharbor.webvoyager — scores are not directly comparable across the two
+# envs. The 643 WebVoyager tasks are the eval-split tasks whose
+# ``others.subsets`` contains "webvoyager" (622 read-only + 21 mutating; the
+# old env had to exclude the mutating 21):
+#   --splits eval --filter "lambda m: 'webvoyager' in m.others['subsets']"
+#
+# Same recipe as scripts/configs/fara_15/default/webharbor.webvoyager/default.yaml
+# (the reference fara harness: max_rounds=100, max_n_images=3, temperature 0,
+# 1440x900 page viewport via window [1440, 987]): v1 drives the same Selenium
+# action server, so the config carries over unchanged apart from env_id.
+#
+# ``terminate`` stays in extra_tools: Fara1.5's native
+# ``terminate(answer=...)`` parses to exactly the ``response`` call, so it is
+# behavior-neutral here (webharbor.v1 is answer-gated; see
+# tests/scripts/test_rollout_configs.py) and keeps the model's prompt surface
+# identical to the webharbor.webvoyager run.
+#
+# ``goto`` is on so Fara1.5's native ``visit_url`` / ``web_search`` values stay
+# in the rendered enum and the WebVoyager score is comparable with the Fara-7B
+# run; v1 confines each browser to the task's mirror, so goto is safe.
+
+agent_id: "fara_15"
+agent_kwargs:
+  protocol_kwargs:
+    max_n_images: 3   # newest-N screenshots (Fara15HistoryProtocol; older
+                      # observation messages drop whole, like the reference)
+  sampling_kwargs:  # only honored by rollout.py; RL sets sampling via the trainer (--rollout-temperature/--eval-temperature)
+    temperature: 0.0
+    max_new_tokens: 2048   # model card max_tokens — see online_mind2web.yaml
+
+env_id: "webharbor.v1"
+env_kwargs:
+  include_page_context_text: false
+  max_steps: 100    # reference fara-cli --max_rounds default
+  # Same window-sizing contract as webharbor.webvoyager: window 1440x987
+  # leaves a 1440x900 page after Chrome's 87px tab strip + toolbar.
+  viewport: [1440, 987]
+  extra_tools: ["goto", "back", "response", "terminate"]
+  # GUI action enum only; FaraNext-native values stay on the family wire.
+  # No ``drag``: same KNOWN BROKEN relative-drag executor as
+  # webharbor.webvoyager (docker/server.py).
+  valid_actions: ["click", "type", "key", "mouse_move", "scroll", "wait"]

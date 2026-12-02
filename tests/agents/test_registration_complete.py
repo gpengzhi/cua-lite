@@ -259,7 +259,7 @@ def test_bootstrap_lists_are_disjoint_and_duplicate_free() -> None:
 # =============================================================================
 # Protocol registry golden
 # =============================================================================
-# golden: slugs are import-path-independent — exactly the 14 protocol keys.
+# golden: slugs are import-path-independent — exactly the 15 protocol keys.
 # Includes the env-bridge protocol browsergym.generic +
 # the browsergym goal_image history protocols, the webharbor.webvoyager SoM
 # history protocols (one per agent family), and webarena_verified.history.
@@ -268,6 +268,7 @@ PROTOCOL_GOLDEN = {
     "browsergym.goal_image.qwen3_5.history",
     "browsergym.goal_image.qwen3_vl.history",
     "fara.history",
+    "fara_15.history",
     "lite.history",
     "mai_ui.history",
     "qwen3_5.history",
@@ -335,6 +336,8 @@ ACTION_SPACE_PATTERNS = [
     "evocua@(desktop|browser)@point",
     "fara@(desktop|browser)",
     "fara@(desktop|browser)@point",
+    "fara_15@(desktop|browser)",
+    "fara_15@(desktop|browser)@point",
     "gemini@(desktop|browser)",
     "gpt@(desktop|browser)",
     "gpt@(desktop|browser)@point",
@@ -392,6 +395,10 @@ ADAPTER_PATTERNS = [
     "fara@(desktop|browser)@grounding\\.point",
     "fara@(desktop|browser)@use",
     "fara\\.base(@(desktop|browser)@(use|grounding\\.action|grounding\\.point))?",
+    "fara_15@(desktop|browser)@grounding\\.action",
+    "fara_15@(desktop|browser)@grounding\\.point",
+    "fara_15@(desktop|browser)@use",
+    "fara_15\\.base(@(desktop|browser)@(use|grounding\\.action|grounding\\.point))?",
     "lite@(desktop|browser)@grounding\\.action",
     "lite@(desktop|browser)@use",
     "lite@(desktop|browser|mobile)@grounding\\.bbox",
@@ -476,6 +483,10 @@ AGENT_PATTERNS = [
     "fara@(desktop|browser)@grounding\\.point",
     "fara@(desktop|browser)@use",
     "fara\\.base(@(desktop|browser)@(use|grounding\\.action|grounding\\.point))?",
+    "fara_15@(desktop|browser)@grounding\\.action",
+    "fara_15@(desktop|browser)@grounding\\.point",
+    "fara_15@(desktop|browser)@use",
+    "fara_15\\.base(@(desktop|browser)@(use|grounding\\.action|grounding\\.point))?",
     "gemini@(desktop|browser)@use",
     "gpt@(desktop|browser)@grounding\\.point",
     "gpt@(desktop|browser)@use",

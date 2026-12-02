@@ -1,0 +1,32 @@
+# Fara1.5 rollout eval on WebGym (OmniBoxes web information-retrieval).
+#
+# WebGym is a cua-lite browser env (not a Fara1.5 reference benchmark); the
+# hyperparameters still track the reference harness defaults (max_rounds=100,
+# max_n_images=3, temperature=0). The viewport cannot follow the reference
+# 1440x900: webgym's viewport is pool-level (the container pool boots at the
+# env default, 1280x720), not a per-rollout env_kwarg.
+#
+# Prereqs: the ``lite.webgym`` container (OmniBoxes pool). See
+# lite/gym/envs/webgym/README.md.
+#
+# Wire: see scripts/configs/fara_15/default/online_mind2web.yaml.
+
+agent_id: "fara_15"
+agent_kwargs:
+  # Do not set agent-side resolution: keep screenshots in the env viewport.
+  protocol_kwargs:
+    max_n_images: 3
+  sampling_kwargs:  # only honored by rollout.py; RL sets sampling via the trainer (--rollout-temperature/--eval-temperature)
+    temperature: 0.0
+    max_new_tokens: 2048   # model card max_tokens — see online_mind2web.yaml
+
+env_id: "webgym"
+env_kwargs:
+  max_steps: 100    # reference fara-cli --max_rounds default
+  # Fara1.5's web nav/finish is native to computer_use, but the translated
+  # canonical Lite calls (goto/back/terminate/response) still need schemas for
+  # env acceptance and self-contained rollout parquet. The fara_15 adapter
+  # does not render these schemas into its native prompt grammar.
+  extra_tools: ["goto", "back", "response", "terminate"]
+  # GUI action enum only; FaraNext-native values stay on the family wire.
+  valid_actions: ["click", "drag", "type", "key", "mouse_move", "scroll", "wait"]

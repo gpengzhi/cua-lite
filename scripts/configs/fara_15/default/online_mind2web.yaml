@@ -1,0 +1,55 @@
+# Fara1.5 rollout eval on Online-Mind2Web.
+#
+# Fara1.5 (microsoft/Fara1.5-{4B,9B,27B}) is Microsoft's Qwen3.5-based web CUA
+# with the FaraNext browser action set. The cua-lite ``online_mind2web`` env IS
+# Online-Mind2Web (the same live-web benchmark the reference fara repo's
+# webeval pipeline runs, WebJudge reward) — Fara1.5-9B reports 63.4% and
+# Fara1.5-27B 72.3% on it. The reference harness defaults: max_rounds=100,
+# max_n_images=3, temperature=0, a 1440x900 browser viewport.
+#
+# Wire: [0,1000] model-display coordinates (== cua-lite normalized, no agent
+# rescaling), JSON tool-call blocks inline in assistant text, identity +
+# critical-points system prompt, thinking ON (the reference client never sets
+# enable_thinking, so the chat-template default applies). See
+# ``lite/agents/models/fara_15/adapter.py``.
+# Observation: each step renders as the reference user message (screenshot
+# + ``Current URL:`` from the result metadata + the reference boilerplate);
+# only the newest max_n_images screenshots survive. See
+# ``lite/agents/models/fara_15/protocol.py``.
+#
+# Related configs (sync env_kwargs when changing):
+#   - scripts/configs/fara_15/default/webgym.yaml
+#   - scripts/configs/fara_15/default/webharbor.webvoyager/default.yaml
+#   - scripts/configs/fara/default/online_mind2web.yaml       (Fara-1.0 sibling)
+
+agent_id: "fara_15"
+agent_kwargs:
+  # No agent-side resolution: the env renders at the reference viewport
+  # (env_kwargs.viewport below), and the model's coordinates are the fixed
+  # [0,1000] display space, so no stretch is needed.
+  protocol_kwargs:
+    max_n_images: 3
+  sampling_kwargs:  # only honored by rollout.py; RL sets sampling via the trainer (--rollout-temperature/--eval-temperature)
+    temperature: 0.0
+    # The model card's reference loop uses max_tokens=2048; with the think
+    # block open, the thoughts share this budget with the tool-call block.
+    max_new_tokens: 2048
+
+env_id: "online_mind2web"
+env_kwargs:
+  include_page_context_text: false
+  max_steps: 100    # reference fara-cli --max_rounds default
+  # The reference harness viewport; the model card: "The screen resolution
+  # Fara is most commonly trained with is 1440×900."
+  viewport: [1440, 900]
+  # Fara1.5's web nav/finish is native to computer_use, but the translated
+  # canonical Lite calls (goto/back/terminate/response) still need schemas for
+  # env acceptance and self-contained rollout parquet. The fara_15 adapter
+  # does not render these schemas into its native prompt grammar.
+  extra_tools: ["goto", "back", "response", "terminate"]
+  # GUI action enum only; FaraNext-native nav/search/finish
+  # stay on the family wire, not in env_kwargs.valid_actions (``wait`` also
+  # carries ``ask_user_question``, which runs as a zero-second wait). ``drag``
+  # joins the Fara-1.0 list — the FaraNext enum carries ``left_click_drag``.
+  valid_actions: ["click", "drag", "type", "key", "mouse_move", "scroll", "wait"]
+  skip_eval: false

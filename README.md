@@ -95,7 +95,7 @@ result is a LiteRLSample:
 > **Qwen2.5-VL** `Qwen/Qwen2.5-VL-{3B,7B}-Instruct` &nbsp;·&nbsp; **Qwen3.5** `Qwen/Qwen3.5-{2B,4B,9B,27B}`
 > **Qwen3.8** `Qwen/Qwen3.8-27B`
 > **UI-TARS** `ByteDance-Seed/UI-TARS-7B-DPO` · `ByteDance-Seed/UI-TARS-1.5-7B`
-> **Fara** `microsoft/Fara-7B` &nbsp;·&nbsp; **EvoCUA** `meituan/EvoCUA-8B-20260105`
+> **Fara** `microsoft/Fara-7B` · `microsoft/Fara1.5-{4B,9B,27B}` &nbsp;·&nbsp; **EvoCUA** `meituan/EvoCUA-8B-20260105`
 > **MAI-UI** `Tongyi-MAI/MAI-UI-{2B,8B}` &nbsp;·&nbsp; **GELab** `stepfun-ai/GELab-Zero-4B-preview`
 > **UI-Venus-2** `inclusionAI/UI-Venus-2-9B`
 

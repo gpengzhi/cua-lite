@@ -144,6 +144,7 @@ WIRE_UNIT_BY_KEY = {
     "qwen3_8@desktop": 1,
     "evocua@desktop": 1,
     "fara@desktop": PIXELS_PER_CLICK,
+    "fara_15@desktop": PIXELS_PER_CLICK,
     "qwen2_5_vl@desktop": PIXELS_PER_CLICK,
 }
 

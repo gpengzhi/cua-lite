@@ -61,6 +61,11 @@ EXEMPT: dict[str, str] = {
         "registry key differs. Collapsing it into the parent's key regex would "
         "put a second vendor's name on a Qwen3-VL class."
     ),
+    "lite/agents/models/fara_15/action_space.py::Fara15DesktopGroundingPointActionSpace": (
+        "Fara1.5 has no native grounding mode and reuses the Qwen3-VL desktop "
+        "grounding surface verbatim; only the registry key differs. Same reason "
+        "as the EvoCUA entry above."
+    ),
     "lite/agents/models/qwen3_8/action_space.py::Qwen3_8MobileActionSpace": (
         "The expanded harness Qwen3.8 is served with declares only the desktop "
         "computer_use tool, so mobile has no delta to project. It inherits "

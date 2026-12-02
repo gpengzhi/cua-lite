@@ -17,7 +17,10 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from lite.agents.core.action_space.utils.wrapper_enum import filter_wrapper_action_enum
+from lite.agents.core.action_space.utils.wrapper_enum import (
+    filter_action_ref_clause,
+    filter_wrapper_action_enum,
+)
 
 
 def _wrapper_schema(
@@ -281,6 +284,22 @@ def test_prose_without_action_refs_is_left_alone():
     filtered = _filter_with_text_prose("The x,y coordinates for mouse actions.", {"type"})
 
     assert _text_description(filtered) == "The x,y coordinates for mouse actions."
+
+
+def test_required_by_prose_is_left_to_the_family():
+    # The shared filter rewrites only the "Required only by" marker; a family
+    # whose schema text says "Required by" rewrites it itself.
+    filtered = _filter_with_text_prose("Required by `action=type` and `action=answer`.", {"type"})
+
+    assert _text_description(filtered) == "Required by `action=type` and `action=answer`."
+
+
+def test_filter_action_ref_clause_rewrites_another_marker():
+    assert filter_action_ref_clause(
+        "(x, y) target. Required by `action=click`, `action=drag`, and `action=move`.",
+        {"click", "move"},
+        marker="Required by ",
+    ) == "(x, y) target. Required by `action=click` and `action=move`."
 
 
 def test_action_property_prose_is_not_rewritten_as_a_sibling():

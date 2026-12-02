@@ -69,6 +69,16 @@ LOCAL_AGENTS: dict[str, dict] = {
     # and the ``FN_CALL_TEMPLATE`` web-automation system prompt. See
     # ``lite/agents/models/fara/adapter.py``.
     "microsoft/Fara-7B": {"agent_id": "fara"},
+    # Fara1.5 — Microsoft's Qwen3.5-based CUA family for web browsing
+    # (FaraNext browser action set). [0,1000] display-space coordinates ==
+    # cua-lite normalized (no rescaling), JSON ``<tool_call>`` wire blocks
+    # inline in assistant text, identity + critical-points system prompt,
+    # factor-32 smart_resize with the reference 12.85M cap, and thinking ON
+    # (the reference serves with the chat-template default). See
+    # ``lite/agents/models/fara_15/adapter.py``.
+    "microsoft/Fara1.5-4B": {"agent_id": "fara_15"},
+    "microsoft/Fara1.5-9B": {"agent_id": "fara_15"},
+    "microsoft/Fara1.5-27B": {"agent_id": "fara_15", **_tp(2)},
     # Qwen3.5 — natively multimodal (no ``-VL`` suffix). XML tool_call wire
     # format; same DesktopActionSpace schema as Qwen3-VL. Qwen3.5's
     # chat_template defaults ``<think>`` to ON, so we explicitly pin

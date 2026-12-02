@@ -153,6 +153,37 @@ their registry key is present.
   Surfaces: desktop/browser `use`, `grounding.action`, `grounding.point`.
   Files: `agent.py`, `adapter.py`, `action_space.py`, `protocol.py`.
 
+- `fara_15`
+  IDs: `microsoft/Fara1.5-{4B,9B,27B}`.
+  Surfaces: desktop/browser `use`, `grounding.action`, `grounding.point`.
+  Files: `agent.py`, `adapter.py`, `action_space.py`, `protocol.py`.
+  Fara1.5 is a Qwen3.5 fine-tune with the FaraNext browser action set
+  (18 values incl. `hscroll` / `double_click` / `left_click_drag`,
+  `terminate(answer=...)`). Coordinates are the fixed 1000x1000
+  model-display space — cua-lite normalized, no rescaling — and the wire
+  is JSON `<tool_call>` blocks inline in assistant text (Fara1.5's chat
+  template renders structured tool_calls as XML, which the model was not
+  trained on). The system prompt (identity + critical-points composition +
+  `computer_use` schema) is the reference prompt pinned by
+  `tests/agents/models/fara_15/_reference_goldens/`, minus
+  `read_page_answer_question`, which only the reference agent itself serves
+  (an LLM read of the page), and minus `visit_url` / `web_search` (with
+  their `url` / `query` parameters) where a config leaves `goto` off.
+  Thinking defaults ON
+  (the reference client never sets `enable_thinking`, so the chat-template
+  default applies). History is `Fara15HistoryProtocol`: each turn's results
+  render as one user observation (screenshot + `Current URL:` from result
+  metadata + the reference boilerplate), and only the newest `max_n_images`
+  screenshots survive — older observation messages drop whole, matching
+  the reference agent. `ask_user_question` follows the reference eval mode
+  (`auto_user_reply`): it runs as a zero-second `wait`, and the next
+  observation carries the reference's fixed user reply so the episode
+  continues. `pause_and_memorize_fact` also runs as a zero-second `wait`
+  (the reference stores the fact and never reads it back), and stays in the
+  prompt so the trained `fact` parameter keeps its action. Configs whose env
+  takes a per-rollout viewport pin the reference 1440x900 page; WebHarbor's
+  viewport sizes the Chrome window, so its WebVoyager row sets [1440, 987].
+
 - `ui_tars`
   ID: `ByteDance-Seed/UI-TARS-7B-DPO`.
   Surfaces: desktop/browser/mobile `use`, plus adapter rows for `understanding` and

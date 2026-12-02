@@ -1,0 +1,27 @@
+# Fara1.5 rollout eval on OSWorld-G.
+# Single-step click grounding: agent sees screenshot + instruction, outputs click.
+#
+# Fara1.5 has NO native grounding mode. This routes through the Fara1.5
+# family's GroundingPoint adapter (:class:`Fara15DesktopGroundingPointAdapter`)
+# — see scripts/configs/fara_15/default/screenspot_pro.yaml for the full
+# grounding rationale (Qwen-style framing, trimmed ``left_click`` schema,
+# [0,1000] identity coordinates, factor-32 resize).
+#
+# 564 tasks across bbox / polygon / refusal modes; refusals are tagged
+# ``exclude_reason="refusal"`` — skip via
+# ``--filter "lambda m: not m.others.get('exclude_reason')"``.
+#
+# Related configs:
+#   - scripts/configs/fara_15/default/screenspot_pro.yaml   (sibling grounding bench)
+#   - scripts/configs/qwen3_vl/default/osworld_g.yaml        (the shared click harness)
+
+agent_id: "fara_15"
+agent_kwargs:
+  # Do not set agent-side resolution for grounding: stretching high-res desktop
+  # screenshots hurts small target localization, and the model's coordinate
+  # space is display-normalized anyway.
+  sampling_kwargs:  # only honored by rollout.py; RL sets sampling via the trainer (--rollout-temperature/--eval-temperature)
+    temperature: 0.0
+    max_new_tokens: 1024
+
+env_id: "osworld_g"

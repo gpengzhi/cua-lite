@@ -1,0 +1,36 @@
+# Fara1.5 vision+coord rollout eval on cua-lite browsergym.miniwob (125 tasks).
+#
+# Fara1.5 wire format and family rationale:
+# scripts/configs/fara_15/default/online_mind2web.yaml.
+#
+# Prereqs: miniwob HTML server on 7560; MINIWOB_URL=http://localhost:7560/miniwob/.
+# Viewport/action conversion happens inside the env (miniwob: 498x321).
+
+agent_id: "fara_15"
+agent_kwargs:
+  # No agent-side resolution: browsergym fixes the screenshot size per task
+  # (not the reference 1440x900), and the model's coordinates are the [0,1000]
+  # display space, so no stretch is needed.
+  protocol_kwargs:
+    max_n_images: 3
+  sampling_kwargs:  # only honored by rollout.py; RL sets sampling via the trainer (--rollout-temperature/--eval-temperature)
+    temperature: 0.0
+    max_new_tokens: 2048   # model card max_tokens — see online_mind2web.yaml
+
+env_id: "browsergym.miniwob"
+env_kwargs:
+  max_steps: 100   # reference fara-cli --max_rounds default
+  # ─── Obs mode: screenshot only (vision+coord) ────────────────────────
+  # Fara1.5 is a pixel-coordinate vision agent; feed it the raw screenshot and
+  # emit coord actions. Skip the O(nodes) DOM/AXTree extraction (only the
+  # screenshot is used) to keep env.step fast.
+  use_screenshot: true
+  use_ax_tree: false
+  include_page_context_text: false
+  skip_dom_extraction: true
+  # Fara1.5's web nav/finish is native to computer_use, but translated
+  # canonical Lite calls still need schemas for env acceptance and
+  # self-contained rollout parquet. The fara_15 adapter does not render these
+  # schemas into its native prompt grammar. ``response`` also captures a
+  # content-only final turn.
+  extra_tools: ["goto", "back", "response", "terminate"]

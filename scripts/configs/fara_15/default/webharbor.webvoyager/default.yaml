@@ -1,0 +1,62 @@
+# Fara1.5 computer-use (coord) rollout eval on WebVoyager.
+# Multi-step web navigation across self-hosted WebHarbor mirrors.
+#
+# Fara1.5-9B reports 86.6% and Fara1.5-27B 89.3% on WebVoyager — its headline
+# browser-use benchmark. Wire format and family rationale:
+# scripts/configs/fara_15/default/online_mind2web.yaml; see
+# ``lite/agents/models/fara_15/adapter.py`` for the full picture.
+#
+# Observation: screenshot-only (plain screenshot; SoM boxes off).
+# Action: Fara1.5's native ``computer_use`` FaraNext coordinate tools. Web
+# nav/finish (history_back / terminate) is native to that enum, but the
+# adapter translates it to canonical Lite standalone calls. The YAML
+# therefore lists the matching schemas for env acceptance and self-contained
+# rollout parquet; the fara_15 adapter does not render those schemas into its
+# native prompt.
+# ``goto`` stays off, as in the paper-aligned WebVoyager rows: the WebHarbor
+# mirrors are served locally, and ``visit_url`` / ``web_search`` (both parse
+# to ``goto``) would leave them for the live web. With ``goto`` off the
+# adapter's enum gate drops both values, and the ``url`` / ``query``
+# parameters only they use, from the prompt.
+#
+# Hyperparameters mirror the reference harness: max_rounds=100,
+# max_n_images=3, temperature=0 (greedy), a 1440x900 page viewport.
+# resolution stays unset — the env renders the page at that size (see the
+# viewport note below), and the model's coordinates are the fixed [0,1000]
+# display space, so no agent-side stretch is needed.
+#
+# Related config: scripts/configs/fara/default/webharbor.webvoyager/default.yaml
+# (Fara-1.0 sibling; SoM mode exists there only for the Fara-1.0 pixel wire).
+
+agent_id: "fara_15"
+agent_kwargs:
+  protocol_kwargs:
+    max_n_images: 3   # newest-N screenshots (Fara15HistoryProtocol; older
+                      # observation messages drop whole, like the reference)
+  sampling_kwargs:  # only honored by rollout.py; RL sets sampling via the trainer (--rollout-temperature/--eval-temperature)
+    temperature: 0.0
+    max_new_tokens: 2048   # model card max_tokens — see online_mind2web.yaml
+
+env_id: "webharbor.webvoyager"
+env_kwargs:
+  include_page_context_text: false
+  max_steps: 100    # reference fara-cli --max_rounds default
+  # WebHarbor sizes the Chrome WINDOW with this (``--window-size`` and
+  # ``set_window_size``; the container reads it as window_width/height), and
+  # headless Chrome's tab strip + toolbar take 87px of it: [1440, 900] gives a
+  # 1440x813 page. The reference sets the PAGE to 1440x900
+  # (``page.set_viewport_size``), so the window is 900 + 87 tall. Clicks map
+  # through the page's own innerWidth/innerHeight either way. The 87px holds
+  # for the image's Chrome 151; after an image rebuild, check that rollout
+  # screenshots are still 1440x900.
+  viewport: [1440, 987]
+  # Answer capture: WebVoyager scores via a VLM judge that only runs when the
+  # agent produced an answer, captured from a ``response`` action. Fara1.5's
+  # native ``terminate(answer=...)`` parses to exactly that call.
+  extra_tools: ["back", "response", "terminate"]
+  # GUI action enum only; FaraNext-native values stay on the family wire.
+  # No ``drag``: the WebHarbor executor drags with a relative ``move_by_offset``
+  # from wherever the pointer rests, so Fara's mouse_move + left_click_drag
+  # starts at twice the target (docker/server.py marks it KNOWN BROKEN) and
+  # either crashes the step or drags the wrong pixels.
+  valid_actions: ["click", "type", "key", "mouse_move", "scroll", "wait"]

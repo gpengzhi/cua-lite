@@ -38,6 +38,13 @@ seconds-shaped property:
   arguments and convert it at a fixed ``duration=5``. The model supplies no
   number, so there is no ceiling it can trip and none to state. Pinned by the
   second test below.
+* ``fara_15``'s ``computer_use`` schema carries the reference
+  ``FaraBrowserComputerUse`` text verbatim (pinned by
+  ``tests/agents/models/fara_15/_reference_goldens``), and upstream states no
+  ceiling on ``time``. The cap still applies — ``wait`` parses to canonical
+  ``duration`` — and an over-cap value is rejected with model-visible
+  feedback, so the omission is a fidelity decision, not an oversight. Pinned
+  by the third test below.
 * ``mai_ui@mobile``, ``step_gui@mobile`` and the ``ui_tars*`` mobile spaces DO
   declare a model-supplied seconds property, but their adapters never render
   ``get_tool_schemas()``: the model-visible action space is trained prose owned
@@ -69,6 +76,7 @@ from lite.agents.models.claude.action_space import (
 )
 from lite.agents.models.evocua.action_space import EvoCUADesktopActionSpace
 from lite.agents.models.fara.action_space import FaraDesktopActionSpace
+from lite.agents.models.fara_15.action_space import Fara15DesktopActionSpace
 from lite.agents.models.gemini.action_space import (
     GeminiDesktopActionSpace,
     GeminiMobileActionSpace,
@@ -220,3 +228,24 @@ def test_ui_tars_desktop_wait_takes_no_model_supplied_duration(action_space_cls)
     """
     schema = action_space_cls().get_tool_schema("wait")
     assert tool_schema_parameters(schema)["properties"] == {}
+
+
+@pytest.mark.parametrize(
+    "action_space_cls",
+    [Fara15DesktopActionSpace],
+)
+def test_fara_15_time_description_is_the_reference_bytes(action_space_cls):
+    """Scope guard for the byte-fidelity reason a family is absent above.
+
+    Fara1.5's ``computer_use`` schema (and its ``@browser`` registration, which
+    shares the class) carries the reference ``FaraBrowserComputerUse`` text,
+    and the trained ``time`` text states no ceiling. Adding the clause here
+    would put text on the wire the model never saw in training; an over-cap
+    ``time`` is still rejected at env ingress with model-visible feedback. If
+    the family ever stops pinning the reference bytes, it joins the table
+    above instead.
+    """
+    schema = action_space_cls().get_tool_schema("computer_use")
+    assert schema is not None
+    description = tool_schema_parameters(schema)["properties"]["time"]["description"]
+    assert description == "The seconds to wait. Required only by `action=wait`."

@@ -23,23 +23,30 @@ from typing import Any
 from lite.core.errors import LiteContractError
 from lite.core.tools.schemas import tool_schema_name, tool_schema_parameters
 
-__all__ = ["filter_wrapper_action_enum"]
+__all__ = ["filter_action_ref_clause", "filter_wrapper_action_enum"]
 
 _ACTION_REF_RE = re.compile(r"`action=([^`]+)`")
 
 
-def _filter_action_ref_description(description: str, kept: Collection[str]) -> str:
-    """Rewrite a "Required only by ``action=...``" clause to name only ``kept``.
+def filter_action_ref_clause(
+    description: str,
+    kept: Collection[str],
+    *,
+    marker: str = "Required only by ",
+) -> str:
+    """Rewrite a "``marker`` ``action=...``" clause to name only ``kept``.
 
-    The clause is the text between the "Required only by " marker and the next
-    ``.``. Surviving refs are re-joined as ``a``/``a and b``/``a, b, and c``.
-    When no referenced action value survives, the whole clause is dropped and
-    the remaining prose is returned (possibly empty).
+    The clause is the text between ``marker`` and the next ``.``. Surviving
+    refs are re-joined as ``a``/``a and b``/``a, b, and c``. When no referenced
+    action value survives, the whole clause is dropped and the remaining prose
+    is returned (possibly empty). :func:`filter_wrapper_action_enum` rewrites
+    the default "Required only by " clauses; a family whose schema text uses
+    another marker calls this with it.
     """
-    if "Required only by " not in description or not _ACTION_REF_RE.search(description):
+    if marker not in description or not _ACTION_REF_RE.search(description):
         return description
 
-    prefix, marker, tail = description.partition("Required only by ")
+    prefix, _, tail = description.partition(marker)
     clause, dot, rest = tail.partition(".")
     refs = _ACTION_REF_RE.findall(clause)
     if not refs:
@@ -124,7 +131,7 @@ def filter_wrapper_action_enum(
                 continue
             prop_desc = prop.get("description")
             if isinstance(prop_desc, str):
-                prop["description"] = _filter_action_ref_description(prop_desc, kept_set)
+                prop["description"] = filter_action_ref_clause(prop_desc, kept_set)
 
         result.append(schema)
     return result

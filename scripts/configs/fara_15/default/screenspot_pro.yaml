@@ -1,0 +1,30 @@
+# Fara1.5 rollout eval on ScreenSpot-Pro.
+# Single-step click grounding: agent sees screenshot + instruction, outputs click.
+#
+# Fara1.5 has NO native grounding mode (it is a web-navigation agent). This
+# routes through the Fara1.5 family's GroundingPoint adapter
+# (:class:`Fara15DesktopGroundingPointAdapter`), which uses the standard
+# ``# Tools`` header + grounding rules block (NOT Fara1.5's identity /
+# critical-points framing) and a trimmed ``computer_use`` schema
+# (``left_click`` only) in the [0,1000] display space — the same click
+# harness the Qwen3-VL grounding surface owns. Best-effort / experimental —
+# provided for completeness of the computer-use eval matrix.
+#
+# Coord wire format: [0,1000] normalized coordinates (identity — no
+# rescaling), factor-32 smart_resize with Fara1.5's 12.85M max_pixels cap.
+#
+# Sampling follows the grounding convention (max_new_tokens=1024,
+# temperature=0) — the wire format is a single short tool-call block, and the
+# grounding adapter keeps thinking OFF.
+#
+# Related config: scripts/configs/fara/default/screenspot_pro.yaml (Fara-1.0
+# sibling), scripts/configs/qwen3_vl/default/screenspot_pro.yaml (the shared
+# click harness).
+
+agent_id: "fara_15"
+agent_kwargs:
+  sampling_kwargs:  # only honored by rollout.py; RL sets sampling via the trainer (--rollout-temperature/--eval-temperature)
+    temperature: 0.0
+    max_new_tokens: 1024
+
+env_id: "screenspot_pro"
