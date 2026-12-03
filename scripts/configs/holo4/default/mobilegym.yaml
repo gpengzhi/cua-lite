@@ -1,0 +1,15 @@
+# Holo4 rollout eval on MobileGym: 416 parameterized tasks across 24 launchable apps,
+# deterministic state-diff rewards (see lite/gym/envs/mobilegym/README.md).
+
+agent_id: "holo4"
+agent_kwargs:
+  sampling_kwargs:
+    temperature: 1.0
+    top_p: 0.95
+    top_k: 20
+    max_new_tokens: 4096
+
+env_id: "mobilegym"
+env_kwargs:
+  loop_detect: 5
+  extra_tools: ["open_app", "response", "terminate"]

@@ -259,7 +259,7 @@ def test_bootstrap_lists_are_disjoint_and_duplicate_free() -> None:
 # =============================================================================
 # Protocol registry golden
 # =============================================================================
-# golden: slugs are import-path-independent — exactly 18 protocol keys.
+# golden: slugs are import-path-independent — exactly 19 protocol keys.
 # Includes the env-bridge protocol browsergym.generic +
 # the browsergym goal_image history protocols, the webharbor.webvoyager SoM
 # history protocols (one per agent family), and webarena_verified.history.
@@ -269,6 +269,7 @@ PROTOCOL_GOLDEN = {
     "browsergym.goal_image.qwen3_vl.history",
     "fara.history",
     "fara_15.history",
+    "holo4.history",
     "lite.history",
     "mai_gym.desktop_history",
     "mai_gym.history",
@@ -309,6 +310,7 @@ ACTION_SPACE_LIST = [
     "claude@mobile",
     "gemini@mobile",
     "gpt@mobile",
+    "holo4@mobile",
     "lite@bbox",
     "lite@browser",
     "lite@desktop",
@@ -347,6 +349,7 @@ ACTION_SPACE_PATTERNS = [
     "gemini@(desktop|browser)",
     "gpt@(desktop|browser)",
     "gpt@(desktop|browser)@point",
+    "holo4@(desktop|browser)",
     "mai_ui@(desktop|browser|mobile)@point",
     "qwen2_5_vl@(desktop|browser)",
     "qwen2_5_vl@(desktop|browser)@point",
@@ -365,6 +368,7 @@ ACTION_SPACE_PATTERNS = [
 
 ADAPTER_LIST = [
     "as_is",
+    "holo4@mobile@use",
     "lite@mobile@grounding.action",
     "lite@mobile@use",
     "mai_gym@desktop@use",
@@ -408,6 +412,8 @@ ADAPTER_PATTERNS = [
     "fara_15@(desktop|browser)@grounding\\.point",
     "fara_15@(desktop|browser)@use",
     "fara_15\\.base(@(desktop|browser)@(use|grounding\\.action|grounding\\.point))?",
+    "holo4@(desktop|browser)@use",
+    "holo4\\.base(@(desktop|browser|mobile)@use)?",
     "lite@(desktop|browser)@grounding\\.action",
     "lite@(desktop|browser)@use",
     "lite@(desktop|browser|mobile)@grounding\\.bbox",
@@ -458,6 +464,7 @@ AGENT_LIST = [
     # AGENT_PATTERNS), but mobile's prompt seam differs, so it is its own leaf.
     "gpt.teacher@mobile@use",
     "gpt@mobile@use",
+    "holo4@mobile@use",
     "mai_gym@desktop@use",
     "mai_gym@mobile@use",
     "mai_ui@mobile@use",
@@ -503,6 +510,8 @@ AGENT_PATTERNS = [
     "gpt@(desktop|browser)@grounding\\.point",
     "gpt@(desktop|browser)@use",
     "gpt\\.teacher(@(desktop|browser)@use)?",
+    "holo4@(desktop|browser)@use",
+    "holo4\\.base(@(desktop|browser|mobile)@use)?",
     "mai_ui@(desktop|browser|mobile)@grounding\\.point",
     "qwen2_5_vl@(desktop|browser)@grounding\\.action",
     "qwen2_5_vl@(desktop|browser)@grounding\\.point",
