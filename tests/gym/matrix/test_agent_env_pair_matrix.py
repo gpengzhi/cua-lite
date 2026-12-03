@@ -104,9 +104,9 @@ _MIN_DISTINCT_PAIRS = 110
 # number of distinct envs. The distinct-pair count grows only when the (agent, env)
 # pair is new: a second config for a covered pair (e.g. gpt's `osworld_g.medium` /
 # `screenspot_pro.medium` grounding variants) leaves it unchanged.
-_EXPECTED_AGENT_CONFIG_ROWS = 229
-_EXPECTED_ENV_CONFIG_ROWS = 224
-_EXPECTED_DISTINCT_PAIRS = 184
+_EXPECTED_AGENT_CONFIG_ROWS = 233
+_EXPECTED_ENV_CONFIG_ROWS = 228
+_EXPECTED_DISTINCT_PAIRS = 188
 
 
 class ConfigRow:

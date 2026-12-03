@@ -80,10 +80,10 @@ def test_agents_dicts_nonempty() -> None:
     assert set(AGENTS) >= union, (
         f"AGENTS missing entries from LOCAL ∪ API: {union - set(AGENTS)}"
     )
-    # Sanity on the audited counts (40 = 28 LOCAL + 12 API).
-    assert len(LOCAL_AGENTS) == 28
+    # Sanity on the audited counts (41 = 29 LOCAL + 12 API).
+    assert len(LOCAL_AGENTS) == 29
     assert len(API_AGENTS) == 12
-    assert len(AGENTS) == 40
+    assert len(AGENTS) == 41
 
 
 def test_compose_agent_key_format() -> None:
