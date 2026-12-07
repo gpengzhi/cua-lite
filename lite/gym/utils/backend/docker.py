@@ -138,6 +138,7 @@ def docker_run_detached(
     name: str,
     image: str,
     ports: Sequence[tuple[int, int]] = (),
+    host_ip: str | None = None,
     env: Mapping[str, str] | None = None,
     volumes: Sequence[str] = (),
     devices: Sequence[str] = (),
@@ -169,6 +170,9 @@ def docker_run_detached(
     Args:
         ports: ``(host_port, container_port)`` pairs → ``-p host:container``.
             Host ports are also the lease re-stamp targets.
+        host_ip: host address every port is published on
+            (``-p host_ip:host:container``); ``None`` = docker's default, all
+            interfaces.
         env: ``-e KEY=VALUE`` pairs, insertion order preserved.
         volumes: raw ``src:dst[:ro]`` bind specs → ``-v``.
         memory: cap string (e.g. ``"8g"``) → :func:`_mem_argv`; ``None`` = uncapped.
@@ -212,8 +216,9 @@ def docker_run_detached(
         argv += ["-e", f"{k}={v}"]
     for vol in volumes:
         argv += ["-v", vol]
+    bind = f"{host_ip}:" if host_ip is not None else ""
     for host_port, container_port in ports:
-        argv += ["-p", f"{host_port}:{container_port}"]
+        argv += ["-p", f"{bind}{host_port}:{container_port}"]
     if entrypoint is not None:
         argv += ["--entrypoint", entrypoint]
     argv += ["--name", name, image, *command]
@@ -322,6 +327,13 @@ def docker_rm_f(name: str, *, timeout: float, label: str = "docker") -> int:
                 "%s: `docker rm -f -v %s` ABANDONED after %.0fs — the CLI was killed "
                 "at the budget, so whether the container was removed is unknown; %s",
                 label, name, timeout, _rm_aftermath(name))
+            return 0
+        except OSError as e:
+            # No docker CLI (or it cannot be executed): the container cannot exist
+            # on this host, and destroy() must never raise from a removal.
+            logger.warning(
+                "%s: `docker rm -f -v %s` was NEVER ISSUED (%s: %s); %s",
+                label, name, type(e).__name__, e, _rm_aftermath(name))
             return 0
         if _rm_removed(r.returncode, r.stdout):
             return 1

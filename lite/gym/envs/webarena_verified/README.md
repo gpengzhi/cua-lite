@@ -6,9 +6,24 @@
 
 ## How it runs
 
-- **Sites** run outside CUA-Lite (family `REMOTE`), in containers that
-  `scripts/install.sh` starts on this host (see [Setup](#setup)). The env only needs their
-  URLs and credentials from a WebArena-Verified `config.json`.
+- **Sites**: every episode boots its own container of each site its task writes to
+  (shopping, shopping_admin, reddit, gitlab; family `DEDICATED`,
+  [`container.py`](/lite/gym/envs/webarena_verified/container.py)) from the official image,
+  so it starts from the seed data and its writes reach no other episode. A container is
+  ready 5-30 s after `docker run` (gitlab is the slowest) and is removed when the episode
+  closes. Readiness only proves the site's ready page: right after boot gitlab can still
+  serve `GitLab is not responding (502)` on other paths, so `reset()` retries each start
+  URL and the whole gitlab form login while the answer is 5xx, the navigation itself
+  fails (connection refused, timeout) or the sign-in POST stays on the form
+  (`start_url_5xx_retry_s`, default 90 s); a site still failing after that is a bad
+  boot, raised as `CapacityExhausted` so the episode is retried on a fresh one. The
+  read-only map and wikipedia sites stay shared, in containers
+  `scripts/install.sh` starts on this host (see [Setup](#setup)).
+- **Site config**: the WebArena-Verified `config.json` names the sites and their
+  credentials. The catalog's prompts and start URLs are rendered with its URLs; each episode
+  replaces the writable sites' URLs with its own containers' (`http://localhost:<port>`,
+  ports 27000-27999, bound to 127.0.0.1), and the grader reads that rebased config, so the
+  writable sites' URLs in `config.json` only name them and need not answer.
 - **Browser**: one host Playwright Chromium per episode. The context records the
   `network.har` the grader reads, sends the optimized images' auto-login headers
   (shopping, shopping_admin, reddit), and form-logs-in to GitLab in a separate
@@ -65,7 +80,7 @@ uv run python lite/gym/envs/webarena_verified/scripts/build_tasks.py \
   --repo /path/to/webarena-verified --site-config /path/to/config.json \
   --grader-bin ~/.venvs/webarena-verified/bin/webarena-verified
 
-# 3. The sites, on that config's ports (WAV_DATA: see below)
+# 3. The site images, and the shared map + wikipedia sites (WAV_DATA: see below)
 WAV_DATA=/path/to/wav-data bash lite/gym/envs/webarena_verified/scripts/install.sh
 
 # 4. One episode per site, answered with the grader's expected response
@@ -76,8 +91,9 @@ Point `server_kwargs.grader_bin` at that venv's `webarena-verified` (the default
 looks it up on `PATH`). Chromium also needs its system libraries
 (`playwright install-deps chromium`, as root).
 
-`config.json` with the upstream default ports (any free ports on this host work;
-`install.sh` publishes whatever the config says, env-ctrl on port + 1):
+`config.json` with the upstream default ports (the shared sites' ports must be free on
+this host, and `install.sh` publishes them, the map's env-ctrl on port + 1; the writable
+sites' URLs only name them, see [How it runs](#how-it-runs)):
 
 ```json
 {"environments": {
@@ -94,9 +110,16 @@ looks it up on `PATH`). Chromium also needs its system libraries
 }}
 ```
 
+Writable-site origins must carry an explicit port and stay outside 27000-27999 (the
+per-episode container band); every origin must be unique. A bad origin is rejected at
+reset.
+`WEBARENA_VERIFIED_CONFIG` replaces `configs/default.yaml` whole, so an old override
+needs the current `server_kwargs.site_boot_timeout_s` / `max_workers` and
+`make_kwargs.reset_timeout`.
+
 `install.sh` (no argument: `load`, `volumes`, `up`; see its header for each command)
-runs the official images as `wav_<site>` containers on 127.0.0.1, plus what they need
-beyond `docker run`:
+loads all six images and runs the shared sites as `wav_wikipedia` and `wav_map` on
+127.0.0.1, plus what they need beyond `docker run`:
 
 - **Data** in `$WAV_DATA/data/`: `wikipedia_en_all_maxi_2022-05.zim`
   (`http://metis.lti.cs.cmu.edu/webarena-images/`) and the map's `osm_tile_server.tar`,
@@ -107,7 +130,6 @@ beyond `docker run`:
 - **Wikipedia**: `am1n3e/webarena-verified-wikipedia` is arm64-only. It wraps
   kiwix-serve 3.3.0, which serves the same zim here with the same landing page
   (`scripts/wikipedia_index.html`).
-- **GitLab**: nginx listens on the external URL's port, so that port is published as is.
 - **Map**: its 9 volumes are filled from the tars (about 190 GB), and
   `scripts/fix_map_site.sh` runs after a new container's first start. It fixes a missing
   supervisord socket (env-ctrl `/status` hangs), a tile timeout shorter than a cold
@@ -117,11 +139,17 @@ beyond `docker run`:
 `smoke.py` takes the grader and site config from the env config; with `--server` it
 runs through an env-server (same env config as the server, `--out` on the server host).
 
-Mutating tasks change site state and env-ctrl `init` only resets base URLs, so
-recreate the site containers before each scored pass (`install.sh recreate`:
-shopping, shopping_admin, reddit, gitlab); see [Scored runs](#scored-runs). Keep `--concurrency` at or below
-the model server's `--max-running-requests`: excess requests queue past the request
-timeout and the episodes fail on the provider, not on the task.
+A writable-site container holds about 0.3 GB (reddit) to 4-6 GB (gitlab) of memory, so
+size `--concurrency` to the host as well as to the model server: keep it at or below the
+model server's `--max-running-requests`, since excess requests queue past the request
+timeout and the episodes fail on the provider, not on the task. Containers are named
+`lite-env-<port>-...-webarena_verified-<task>-<site>-<id>`; a task on two writable sites
+(23 tasks, e.g. gitlab + reddit) gets one of each.
+
+Upgrading from the shared-site mode: the old `wav_shopping`, `wav_shopping_admin`,
+`wav_reddit` and `wav_gitlab` containers are no longer used. Remove them with
+`docker rm -f -v` if nothing else uses them; keep `wav_map` and `wav_wikipedia`, which
+this env still reads.
 
 ## Run
 
@@ -136,7 +164,7 @@ uv run python scripts/rollout.py \
   --concurrency 8
 ```
 
-`scripts/run_eval.sh` wraps this command (`SGLANG_URL`, `THINKING`, `TASK_IDS`, `PASS`,
+`scripts/run_eval.sh` wraps this command (`SGLANG_URL`, `THINKING`, `TASK_IDS`,
 ...; see its header). Add `--agent-kwargs '{"enable_thinking": true}'` for thinking on. Per episode,
 `<trajectory_dir>/<task_id>_<uid>/<task_id>/` holds `network.har`,
 `agent_response.json`, `final_reply.txt`, `eval_result.json`, and `grader.log`.
@@ -146,30 +174,11 @@ that `close()` deletes.
 
 ### Scored runs
 
-374 of the 812 tasks are MUTATE (`metadata.others["mutating"]`, from the expected
-`task_type` when `build_tasks.py` builds the catalog). They write shared site state, and
-one task's leftovers can block or false-satisfy another, so a scored run follows the
-read/write split of `browsergym.webarena`:
-
-```bash
-bash lite/gym/envs/webarena_verified/scripts/install.sh recreate  # on the sites' host
-PASS=read  OUT_DIR=<run> SGLANG_URL=... bash lite/gym/envs/webarena_verified/scripts/run_eval.sh
-bash lite/gym/envs/webarena_verified/scripts/install.sh recreate
-PASS=write OUT_DIR=<run> SGLANG_URL=... bash lite/gym/envs/webarena_verified/scripts/run_eval.sh
-uv run python devs/exps/eval/utils/update_summery.py <run>/rollout
-```
-
-- `read`: the 438 RETRIEVE and NAVIGATE tasks, concurrent, on clean sites.
-- `write`: the 374 MUTATE tasks one at a time (`CONCURRENCY=1`) in task-id order. That is
-  BrowserGym's curated `depends_on` order for this benchmark (its
-  `webarena_verified.csv`: every parent has a lower task id). It takes much longer than a
-  concurrent pass. One reset does not make the tasks independent: the grader only sees the
-  current episode's requests, so a task can fail because an earlier one succeeded. Those
-  tasks are 524-527 (after 523, stars), 535-537 (after 533-536, follows), 492, 496, 497 and
-  500 (after 470-473, cancelled orders), 774 (after 773, deleted reviews) and 736 (after
-  414, LICENSE). When comparing models, report the score with and without these 13.
-- Both passes write the same `OUT_DIR`, and `rollout.py` skips completed tasks. The second
-  pass overwrites `<run>/rollout/summary.json` with its own tasks only, so the last command
-  rebuilds it over both passes; check that it prints `finished=812/812`.
+One concurrent pass over all 812 tasks:
+`OUT_DIR=<run> SGLANG_URL=... bash lite/gym/envs/webarena_verified/scripts/run_eval.sh`.
+374 of them are MUTATE (`metadata.others["mutating"]`, from the expected `task_type` when
+`build_tasks.py` builds the catalog). Each runs on fresh containers of the sites it writes,
+so it starts from the seed state the grader expects whatever ran before it, and a retry
+reruns it on fresh sites too.
 
 A catalog built before `mutating` existed fails at import; rerun `build_tasks.py`.

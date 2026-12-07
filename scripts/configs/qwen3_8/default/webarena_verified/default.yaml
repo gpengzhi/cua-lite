@@ -18,9 +18,25 @@ env_id: "webarena_verified"
 env_kwargs:
   # Browser chrome is not in the screenshot (page-only capture), so URL / tab
   # changes go through the nav + tab tools; the step result text lists open tabs.
-  # The final response JSON arrives as a no-tool-call reply or call_user(text)
-  # (-> response). `terminate` stays enabled because it is how Qwen3.8 stops
-  # (without it the model loops on screenshot after finishing); it carries no
-  # text, so the env answers the first bare terminate with a request for the
-  # response JSON and only a second terminate ends the episode unanswered.
+  # The final response JSON arrives as call_user(text) (-> response); a bare
+  # no-tool-call reply is also accepted. `terminate` stays enabled because it is
+  # how Qwen3.8 stops (without it the model loops on screenshot after
+  # finishing); it carries no text, so the env answers the first bare terminate
+  # with a request for the response JSON and only a second terminate ends the
+  # episode unanswered.
+  #
+  # Qwen3.8 often cannot end with a bare no-tool-call reply and instead keeps
+  # calling wait/screenshot until max_steps. Naming the submit action turns the
+  # finish into an explicit tool call: on the same env and 438 read tasks this
+  # suffix raised passes from 133 to 240 (max_steps 151 -> 15).
+  instruction_suffix: >-
+    ## How to submit
+
+    As soon as the objective is achieved (or you determine it cannot be),
+    stop interacting with the page and call `computer_use` with
+    `action="call_user"`, putting ONLY the final response JSON described above
+    in its `text` argument. Emit no prose, no explanation and no markdown
+    around that JSON: the `text` argument is read verbatim as the final
+    response JSON. This is the only way to finish the task: it is required for
+    RETRIEVE, MUTATE and NAVIGATE tasks alike.
   extra_tools: ["goto", "back", "forward", "new_tab", "switch_tab", "close_tab", "response", "terminate"]

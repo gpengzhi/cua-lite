@@ -28,6 +28,14 @@ def test_rm_argv_is_the_one_removal_shape():
     assert _rm_argv("c1") == ["docker", "rm", "-f", "-v", "c1"]
 
 
+def test_docker_rm_f_never_raises_when_docker_cli_is_missing(monkeypatch):
+    def missing_cli(*args, **kwargs):
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(docker_mod.subprocess, "run", missing_cli)
+    assert docker_rm_f("c1", timeout=1.0) == 0
+
+
 def test_docker_rm_f_uses_rm_argv_and_reports_removed(monkeypatch):
     seen = {}
 
@@ -527,6 +535,26 @@ def test_docker_run_detached_argv_and_lease_restamp(monkeypatch):
         "--name", "c1", "img:latest", "sleep", "1",
     ]
     assert seen["touched"] == (22001,), "section D3: lease re-stamped right before the run"
+
+
+def test_docker_run_detached_host_ip_binds_every_port(monkeypatch):
+    from lite.gym.utils.backend.docker import docker_run_detached
+
+    seen = {}
+    monkeypatch.setattr(docker_mod, "touch_ports", lambda *ports: None)
+
+    def fake_run(argv, **kwargs):
+        seen["argv"] = argv
+        return subprocess.CompletedProcess(argv, 0, stdout=b"cid", stderr=b"")
+
+    monkeypatch.setattr(docker_mod.subprocess, "run", fake_run)
+    docker_run_detached(name="c", image="i", ports=((27001, 80), (27002, 8877)),
+                        host_ip="127.0.0.1")
+    assert seen["argv"] == [
+        "docker", "run", "-d",
+        "-p", "127.0.0.1:27001:80", "-p", "127.0.0.1:27002:8877",
+        "--name", "c", "i",
+    ]
 
 
 def test_docker_run_detached_sidecar_flags(monkeypatch):

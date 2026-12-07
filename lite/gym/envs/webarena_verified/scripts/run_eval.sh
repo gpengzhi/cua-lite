@@ -3,27 +3,23 @@
 # dom surface (scripts/configs/qwen3_8/default/webarena_verified/dom.yaml).
 #
 # Prereqs (see lite/gym/envs/webarena_verified/README.md):
-#   - the sites are up and the catalog is built with scripts/build_tasks.py;
+#   - the site images are loaded, the shared map/wikipedia sites are up, and the catalog
+#     is built with scripts/build_tasks.py;
 #   - the official grader `webarena-verified` is on PATH or set as server_kwargs.grader_bin.
+# Every episode runs on its own fresh writable-site containers, so all 812 tasks, MUTATE
+# included, run in one concurrent pass.
 #
 # Usage (from the repo root):
 #   SGLANG_URL=http://<host>:8007 bash lite/gym/envs/webarena_verified/scripts/run_eval.sh
 #   # 6-task smoke, thinking on:
 #   SGLANG_URL=http://<host>:8007 THINKING=1 TASK_IDS=0,16,174,178,431,595 \
 #     bash lite/gym/envs/webarena_verified/scripts/run_eval.sh
-#   # Scored run, on freshly recreated sites (install.sh recreate) before each pass:
-#   PASS=read  OUT_DIR=<run> ... run_eval.sh    # RETRIEVE + NAVIGATE, concurrent
-#   PASS=write OUT_DIR=<run> ... run_eval.sh    # MUTATE, serial in task-id order
 #
 # Env vars:
 #   SGLANG_URL   (required) model server base URL, without /v1
 #   MODEL_ID     model id                         [Qwen/Qwen3.8-27B]
 #   THINKING     1 = enable_thinking               [0]
 #   TASK_IDS     comma-separated task ids; empty = all 812 tasks
-#   PASS         all | read (non-mutating tasks) | write (mutating tasks, forces
-#                CONCURRENCY=1 so they run one at a time in task-id order, and
-#                --max-attempts 1: a retry would run out of order on sites the
-#                earlier attempt already changed)  [all]
 #   CONCURRENCY  episodes in flight; keep <= the server's --max-running-requests [8]
 #   CONFIG       rollout config                    [.../webarena_verified/dom.yaml]
 #   OUT_DIR      rollout logs                      [.logs/webarena_verified/<run>]
@@ -38,15 +34,7 @@ set -euo pipefail
 MODEL_ID="${MODEL_ID:-Qwen/Qwen3.8-27B}"
 THINKING="${THINKING:-0}"
 TASK_IDS="${TASK_IDS:-}"
-PASS="${PASS:-all}"
 CONCURRENCY="${CONCURRENCY:-8}"
-attempts=()
-case "$PASS" in
-  all) ;;
-  read) task_filter="not m.others['mutating']" ;;
-  write) task_filter="m.others['mutating']"; CONCURRENCY=1; attempts=(--max-attempts 1) ;;
-  *) echo "PASS must be all, read or write, got: $PASS" >&2; exit 2 ;;
-esac
 CONFIG="${CONFIG:-scripts/configs/qwen3_8/default/webarena_verified/dom.yaml}"
 read -ra PYTHON_CMD <<< "${PYTHON:-uv run python}"
 
@@ -73,15 +61,11 @@ args=(
   --env-kwargs "{\"trajectory_dir\": \"$TRAJECTORY_DIR\"}"
   --log-root "$OUT_DIR/rollout"
   --concurrency "$CONCURRENCY"
-  "${attempts[@]}"
 )
 if [[ -n "$TASK_IDS" ]]; then
-  task_filter="${task_filter:+($task_filter) and }str(m.others['task_id']) in '$TASK_IDS'.split(',')"
-fi
-if [[ -n "${task_filter:-}" ]]; then
-  args+=(--filter "lambda m: $task_filter")
+  args+=(--filter "lambda m: str(m.others['task_id']) in '$TASK_IDS'.split(',')")
 fi
 
-echo "webarena_verified: model=$MODEL_ID thinking=$THINKING pass=$PASS tasks=${TASK_IDS:-all} concurrency=$CONCURRENCY -> $OUT_DIR"
+echo "webarena_verified: model=$MODEL_ID thinking=$THINKING tasks=${TASK_IDS:-all} concurrency=$CONCURRENCY -> $OUT_DIR"
 mkdir -p "$OUT_DIR"
 exec "${PYTHON_CMD[@]}" scripts/rollout.py "${args[@]}" "$@"

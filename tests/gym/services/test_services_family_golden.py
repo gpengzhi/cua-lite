@@ -204,12 +204,12 @@ GOLDEN: dict[str, dict] = {
         reap=True,
     ),
     "webarena_verified": dict(
-        family=BackendFamily.REMOTE,
+        family=BackendFamily.DEDICATED,
         has_svc=True,
-        ensure=False,
+        ensure=True,
         health=True,
-        live_ids=False,
-        reap=False,
+        live_ids=True,
+        reap=True,
     ),
 }
 

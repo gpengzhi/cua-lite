@@ -1,16 +1,18 @@
 """WebArena-Verified CUA-Lite wrapper.
 
-REMOTE browser env: the WebArena-Verified sites (shopping, shopping_admin, reddit,
-gitlab, wikipedia, map) run outside CUA-Lite -- started with the official
-``webarena-verified env start`` CLI or ``docker run`` -- and this env drives a
-host-side Playwright Chromium against them, one browser per episode.
+DEDICATED browser env: every episode boots its own container of each site its task
+writes to (shopping, shopping_admin, reddit, gitlab; ``container.py``), from the official
+image, so it starts from the seed data and its writes reach no other episode. The
+read-only map and wikipedia sites stay shared, started by ``scripts/install.sh``. A
+host-side Playwright Chromium drives the sites, one browser per episode.
 
-Per episode it records the Playwright HAR the official grader reads, logs in
-(HTTP auto-login headers where the optimized images support them, GitLab form
-login otherwise), opens every task start URL as its own tab, and exposes a
-screenshot + [0,1000] coordinate surface. The final reply is parsed as the
-WebArena-Verified response JSON and scored by the official CLI
-(``webarena-verified eval-tasks``) once the HAR is flushed.
+Per episode it rebases the site config, task prompt and start URLs onto the episode's
+site containers, records the Playwright HAR the official grader reads, logs in (HTTP
+auto-login headers where the optimized images support them, GitLab form login
+otherwise), opens every task start URL as its own tab, and exposes a screenshot +
+[0,1000] coordinate surface. The final reply is parsed as the WebArena-Verified response
+JSON and scored by the official CLI (``webarena-verified eval-tasks``, with the episode's
+site config) once the HAR is flushed.
 
 Prerequisites:
     uv run python lite/gym/envs/webarena_verified/scripts/build_tasks.py \
@@ -23,17 +25,22 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import copy
 import dataclasses
 import importlib.util
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, NoReturn
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from lite.core.metadata import LiteCUAMetadata
@@ -41,6 +48,14 @@ from lite.core.tools.calls import RuntimeEnvAction
 from lite.core.tools.extra_tools import LiteBrowserNavToolSet, LiteFinishToolSet
 from lite.core.tools.schemas import BaseTools, tool_schema_name
 from lite.gym.base import LiteBaseEnv
+from lite.gym.container import spawn_background_destroy
+from lite.gym.envs.webarena_verified.container import (
+    _PORT_RANGE,
+    SITE_IMAGES,
+    WebArenaSiteContainer,
+    image_present,
+    new_site_container,
+)
 from lite.gym.envs.webarena_verified.page import (
     OBSERVE_SETTLE_MS,
     PAGE_TOOL_NAMES,
@@ -48,9 +63,16 @@ from lite.gym.envs.webarena_verified.page import (
     page_observation_text,
     run_page_action,
 )
-from lite.gym.errors import EnvDepsMissingError
+from lite.gym.errors import CapacityExhausted, EnvDepsMissingError, EnvUnavailable
 from lite.gym.registry import register, registry
-from lite.gym.services import BackendFamily, EnvServices, register_family, register_services
+from lite.gym.remote.admission import docker_create_slot
+from lite.gym.remote.reaper import ContainerServices
+from lite.gym.services import (
+    BackendFamily,
+    EnvServerResource,
+    register_family,
+    register_services,
+)
 from lite.gym.types import (
     EXECUTED_ACTIONS_INFO_KEY,
     LiteEnvObservation,
@@ -60,6 +82,7 @@ from lite.gym.types import (
 from lite.gym.utils import config as env_config
 from lite.gym.utils.backend.coordinate import norm_to_pixel
 from lite.gym.utils.backend.model_inputs import coerce_model_duration, project_model_keys
+from lite.gym.utils.config.identity import EnvIdentity
 from lite.gym.utils.feedback.errors import (
     MODEL_ACTION_ERROR_TYPES,
     ToolErrorFeedback,
@@ -87,6 +110,9 @@ from lite.gym.utils.feedback.surface import (
 )
 from lite.gym.wrappers import overlay_cursor_px
 from lite.utils.image import encode_png
+
+if TYPE_CHECKING:
+    from lite.gym.remote.scope import ServerScope
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +143,21 @@ _SITE_CONFIG_FILE = Path(
 _GRADER_BIN = os.path.expanduser(CFG.server_kwargs["grader_bin"])
 _GRADER_TIMEOUT_S = float(CFG.server_kwargs["grader_timeout_s"])
 _PAGE_LOAD_TIMEOUT_MS = float(CFG.server_kwargs["page_load_timeout_s"]) * 1000
+_SITE_BOOT_TIMEOUT_S = float(CFG.server_kwargs["site_boot_timeout_s"])
+#: How long a start URL may keep answering 5xx before the boot is called bad
+#: (``_goto_until_serving``). Right after boot a per-episode container can serve
+#: error pages on paths other than its ready page (gitlab: "GitLab is not
+#: responding (502)"), so the episode must not start on the first answer.
+_START_URL_5XX_RETRY_S = float(CFG.server_kwargs["start_url_5xx_retry_s"])
+#: (first, max) backoff between ``_goto_until_serving`` retries, in seconds.
+_START_URL_5XX_BACKOFF_S = (1.0, 10.0)
+#: How long a gitlab sign-in POST may take to leave the form before the attempt
+#: is treated as failed and retried (slow Rails redirects under load).
+_LOGIN_URL_SETTLE_S = 5.0
+_EXECUTOR = ThreadPoolExecutor(
+    max_workers=int(CFG.server_kwargs["max_workers"]),
+    thread_name_prefix="webarena_verified-exec",
+)
 
 _ENV_ID = "webarena_verified"
 _INSTALL_HINT = (
@@ -124,6 +165,14 @@ _INSTALL_HINT = (
     "--repo <webarena-verified checkout> --site-config <config.json>"
 )
 _README = "lite/gym/envs/webarena_verified/README.md"
+#: The episode's site config, written into its root for the grader (``eval-tasks``
+#: reads only the numeric task dirs there).
+_EPISODE_SITE_CONFIG = "site_config.json"
+
+#: Every site container of each live episode, keyed by the one the episode reports
+#: as ``external_resource_id``. The reaper sees only that id in use; ``reap`` spares
+#: the rest of the episode through this map (see ``WebArenaVerifiedServices``).
+_EPISODE_CONTAINERS: dict[str, tuple[str, ...]] = {}
 
 #: Nav tools this env executes. WebArena tasks open 1-3 start tabs, so the tab
 #: tools are wired too (online_mind2web forces single-tab browsing instead).
@@ -269,6 +318,132 @@ def _site_base_url(site_config: dict[str, Any], site: str) -> str:
     return env["urls"][env.get("active_url_idx") or 0].rstrip("/")
 
 
+async def _goto_until_serving(
+    page: Any, url: str, *, what: str, retry_s: float
+) -> None:
+    """``page.goto(url)`` until the site answers the page with HTTP < 500.
+
+    A freshly booted per-episode container passes its ready page before every
+    path is warm: right after boot gitlab serves "GitLab is not responding
+    (502)" pages that still fire ``domcontentloaded``, so a plain ``goto``
+    would land the episode (or the gitlab form login) on an error page. Retry
+    with backoff while the answer is 5xx or the navigation itself fails
+    (connection refused, timeout) while the container restarts; a site still
+    down after ``retry_s`` is a bad boot, so raise ``CapacityExhausted`` (the
+    server retries the episode on a fresh boot) instead of letting the agent
+    fight a dead site.
+
+    Only the pre-episode navigations go through here: start URLs and the
+    gitlab login page. The agent sees whatever its own navigations answer.
+    """
+    from playwright.async_api import Error as PlaywrightError
+
+    deadline = time.monotonic() + retry_s
+    first_delay, max_delay = _START_URL_5XX_BACKOFF_S
+    delay = first_delay
+    last = "no response"
+    while True:
+        try:
+            response = await page.goto(
+                url, wait_until="domcontentloaded", timeout=_PAGE_LOAD_TIMEOUT_MS
+            )
+        except PlaywrightError as error:
+            last = f"{type(error).__name__}: {error}"
+        else:
+            status = getattr(response, "status", None)
+            if status is None or status < 500:
+                return
+            last = f"HTTP {status}"
+        if time.monotonic() >= deadline:
+            raise CapacityExhausted.warming(
+                what=(
+                    f"webarena_verified {what} {url} not serving after "
+                    f"{retry_s:.0f}s (last: {last}); the episode's site "
+                    "container is a bad boot"
+                ),
+            )
+        await asyncio.sleep(delay)
+        delay = min(delay * 2.0, max_delay)
+
+
+def _is_sign_in_url(url: str) -> bool:
+    """Whether ``url`` is the gitlab sign-in form (a failed login stays there)."""
+    return urlsplit(url).path.rstrip("/") == "/users/sign_in"
+
+
+def _rebase(text: str, origins: dict[str, str]) -> str:
+    """``text`` with each site-config origin in ``origins`` replaced by its episode
+    container's origin. The catalog's prompts and start URLs are rendered with the
+    site config, so the site config's URLs of the per-episode sites only name them.
+
+    One pass, longest origin first: a replacement value can never be matched by a
+    later rule, and a port is never matched as the head of a longer one (``:8772``
+    in ``:87720``)."""
+    if not origins:
+        return text
+    pattern = re.compile(
+        "(?:"
+        + "|".join(re.escape(origin) for origin in sorted(origins, key=len, reverse=True))
+        + r")(?!\d)"
+    )
+    return pattern.sub(lambda match: origins[match.group(0)], text)
+
+
+def _validate_site_config(site_config: dict[str, Any]) -> None:
+    """Reject site origins that ``_rebase`` cannot map unambiguously.
+
+    Every origin must be unique; a writable site's origin must carry an explicit
+    port and stay outside the per-episode container band (the allocator could
+    otherwise hand its port to a container). A bad origin would make the browser,
+    prompt and grader silently target the wrong site.
+    """
+
+    def reject(problem: str) -> NoReturn:
+        raise EnvUnavailable(
+            what=f"webarena_verified site config {problem}",
+            status_code=501,
+        )
+
+    environments = site_config.get("environments") or {}
+    if not environments:
+        reject("has no environments")
+    seen: dict[str, str] = {}
+    for key, env in environments.items():
+        site = key.removeprefix("__").removesuffix("__").lower()
+        urls = env.get("urls") or []
+        if not urls:
+            if site in SITE_IMAGES:
+                reject(f"{key} has no urls")
+            continue
+        raw_idx = env.get("active_url_idx")
+        if raw_idx is None:
+            idx = 0
+        elif isinstance(raw_idx, int) and not isinstance(raw_idx, bool):
+            idx = raw_idx
+        else:
+            reject(f"{key} has a non-integer active_url_idx")
+        if not 0 <= idx < len(urls):
+            reject(f"{key} active_url_idx={idx} is out of range")
+        url = urls[idx]
+        parsed = urlsplit(url)
+        try:
+            port = parsed.port
+        except ValueError:
+            reject(f"{key} URL {url!r} has an invalid port")
+        if site in SITE_IMAGES:
+            if port is None:
+                reject(f"{key} URL {url!r} must include an explicit port")
+            if _PORT_RANGE[0] <= port < _PORT_RANGE[1]:
+                reject(
+                    f"{key} URL {url!r} uses port {port}, inside the per-episode "
+                    f"container band {_PORT_RANGE[0]}-{_PORT_RANGE[1] - 1}"
+                )
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        if origin in seen:
+            reject(f"{key} and {seen[origin]} share origin {origin}; site origins must be unique")
+        seen[origin] = key
+
+
 def _extract_json_object(text: str) -> dict[str, Any] | None:
     """The final response JSON from a reply: plain, fenced, or closing a line of prose.
 
@@ -306,9 +481,9 @@ def _task_metadata(task: dict[str, Any]) -> LiteCUAMetadata:
             env_name=_ENV_ID,
         ),
         valid_actions=copy_valid_actions(_VALID_ACTIONS),
-        # ``mutating``: the task writes site state (expected task_type MUTATE). Run those
-        # serially in task-id order, which already is BrowserGym's curated depends_on
-        # order for this benchmark (every parent has a lower id); see the README.
+        # ``mutating``: the task writes site state (expected task_type MUTATE). Every
+        # episode runs on fresh containers of the sites it writes, so writers run
+        # concurrently with everything else; the flag is for filtering and reporting.
         others={
             "sites": list(task["sites"]),
             "intent_template_id": task["intent_template_id"],
@@ -323,11 +498,17 @@ def _capture(frames: list, png: bytes | None) -> None:
         frames.append(png)
 
 
+def _destroy_all(containers: list[WebArenaSiteContainer]) -> None:
+    for c in containers:
+        c.destroy()
+
+
 # ---------------------------------------------------------------------------
 # Env
 # ---------------------------------------------------------------------------
-class LocalWebArenaVerifiedEnv(LiteBaseEnv):
-    """One WebArena-Verified task in a host Playwright Chromium, scored by the official grader."""
+class LocalWebArenaVerifiedEnv(LiteBaseEnv, EnvServerResource):
+    """One WebArena-Verified task on its own site containers, in a host Playwright
+    Chromium, scored by the official grader."""
 
     EXTRA_TOOLS: ClassVar[type[BaseTools]] = WebArenaVerifiedTools
 
@@ -372,6 +553,13 @@ class LocalWebArenaVerifiedEnv(LiteBaseEnv):
         self._block_external_hosts = block_external_hosts
         # The page surface draws no pointer (actions target elements, not coordinates).
         self._cursor = cursor and not self._dom
+        # The episode's sites: its own containers (``_sites``), and the site config
+        # rebased onto them, which login, URL normalization and the grader read.
+        self._sites: list[WebArenaSiteContainer] = []
+        #: Booted containers, published one site at a time so the drift reaper
+        #: sees each one as soon as it exists (guarded: boot runs on _EXECUTOR).
+        self._published_sites: tuple[WebArenaSiteContainer, ...] = ()
+        self._sites_lock = threading.Lock()
         self._site_config: dict[str, Any] = {}
         self._playwright = None
         self._browser = None
@@ -402,6 +590,45 @@ class LocalWebArenaVerifiedEnv(LiteBaseEnv):
         """``<episode_root>/<task_id>`` -- the layout ``webarena-verified eval-tasks`` reads."""
         return self._episode_root / str(self._task["task_id"])
 
+    @property
+    def external_resource_id(self) -> str | None:
+        """The episode's first booted site container; ``None`` while it has none
+        (before reset and for tasks on the shared map/wikipedia only).
+
+        Published once ``docker run`` returns (before the readiness wait), so the
+        name always exists in docker; reporting it earlier would make the ghost
+        check (``created_at`` based) classify a not-yet-created container as gone."""
+        with self._sites_lock:
+            return self._published_sites[0].name if self._published_sites else None
+
+    def _publish_sites(self, booted: list[WebArenaSiteContainer]) -> None:
+        """Expose booted containers to the drift reaper as soon as each exists.
+
+        The first is ``external_resource_id``; ``reap`` spares the rest through
+        ``_EPISODE_CONTAINERS``. It runs from ``start()``'s ``on_started`` hook,
+        after ``docker run`` returns, i.e. only for containers that already exist."""
+        names = tuple(c.name for c in booted)
+        with self._sites_lock:
+            self._published_sites = tuple(booted)
+            _EPISODE_CONTAINERS[names[0]] = names
+
+    def _clear_published_sites(self, containers: list[WebArenaSiteContainer]) -> None:
+        """Stop reporting the given booted containers.
+
+        Only containers this caller owns are cleared: a cancelled attempt's
+        background destroy can finish after a new reset has already published
+        its own containers, and must not blank the new episode's reaper state.
+        This attempt's reaper entry is keyed by its first booted container, so
+        it is dropped even then; only ``_published_sites`` is ownership-checked.
+        """
+        owned = {c.name for c in containers}
+        with self._sites_lock:
+            if containers:
+                _EPISODE_CONTAINERS.pop(containers[0].name, None)
+            if not any(c.name in owned for c in self._published_sites):
+                return
+            self._published_sites = ()
+
     # -- lifecycle ---------------------------------------------------------
     async def reset(self) -> LiteEnvObservation:
         await self.close()
@@ -411,7 +638,20 @@ class LocalWebArenaVerifiedEnv(LiteBaseEnv):
                 install=_INSTALL_HINT,
                 see=_README,
             )
-        self._site_config = json.loads(_SITE_CONFIG_FILE.read_text())
+        base_config = json.loads(_SITE_CONFIG_FILE.read_text())
+        _validate_site_config(base_config)
+        # The task's writable sites get containers of their own; map and wikipedia
+        # stay on the shared URLs of the site config.
+        own_sites = [site for site in self._task["sites"] if site in SITE_IMAGES]
+        loop = asyncio.get_running_loop()
+        for site in own_sites:
+            image = SITE_IMAGES[site].image
+            if not await loop.run_in_executor(_EXECUTOR, image_present, image):
+                raise EnvDepsMissingError(
+                    what=f"webarena_verified site image {image} is not in the local docker store",
+                    install=f"bash lite/gym/envs/webarena_verified/scripts/install.sh load {site}",
+                    see=_README,
+                )
         if self._trajectory_dir:
             self._episode_root = (
                 Path(self._trajectory_dir).expanduser()
@@ -426,6 +666,22 @@ class LocalWebArenaVerifiedEnv(LiteBaseEnv):
         self._json_requested = False
 
         try:
+            # Boot the episode's sites, then point the site config, prompt and start
+            # URLs at them; the grader reads the same rebased config.
+            await self._boot_sites(own_sites)
+            origins: dict[str, str] = {}
+            for c in self._sites:
+                configured = urlsplit(_site_base_url(base_config, c.site))
+                origins[f"{configured.scheme}://{configured.netloc}"] = c.base_url
+            self._site_config = copy.deepcopy(base_config)
+            for env in self._site_config["environments"].values():
+                env["urls"] = [_rebase(u, origins) for u in env.get("urls", [])]
+            (self._episode_root / _EPISODE_SITE_CONFIG).write_text(
+                json.dumps(self._site_config, indent=2)
+            )
+            instruction = _rebase(self._task["instruction"], origins)
+            start_urls = [_rebase(u, origins) for u in self._task["start_urls"]]
+
             from playwright.async_api import async_playwright
 
             self._playwright = await async_playwright().start()
@@ -459,9 +715,11 @@ class LocalWebArenaVerifiedEnv(LiteBaseEnv):
             )
             if not self._dom:  # the page surface picks options with select_option
                 await self._context.add_init_script(_SELECT_POPUP_JS)
-            for url in self._task["start_urls"]:
+            for url in start_urls:
                 page = await self._context.new_page()
-                await page.goto(url, wait_until="domcontentloaded", timeout=_PAGE_LOAD_TIMEOUT_MS)
+                await _goto_until_serving(
+                    page, url, what="start URL", retry_s=_START_URL_5XX_RETRY_S
+                )
             self._page = self._context.pages[0]
             self._known_pages = list(self._context.pages)
             self._pages = list(self._context.pages)
@@ -480,7 +738,7 @@ class LocalWebArenaVerifiedEnv(LiteBaseEnv):
         except BaseException:
             await self.close()
             raise
-        text = self._task["instruction"] + self._instruction_suffix
+        text = instruction + self._instruction_suffix
         if self._dom:
             text += "\n\n" + page_text
         return LiteEnvObservation(
@@ -488,6 +746,121 @@ class LocalWebArenaVerifiedEnv(LiteBaseEnv):
             text=text,
             metadata={"task_dir": str(self.task_dir)},
         )
+
+    async def _boot_sites(self, sites: list[str]) -> None:
+        """Start one fresh container per site, one after another, into ``self._sites``.
+
+        ONE docker-create slot is held across the whole episode, so a slot wait
+        cannot fail after an earlier site is already up. Each container is
+        published (``external_resource_id`` / ``_EPISODE_CONTAINERS``) as soon as
+        it exists, so the drift reaper sees it for its whole live window. A
+        failed boot removes what it started; a reset cancelled mid-boot leaves the
+        boot thread running, and its containers are removed in the background.
+        """
+        if not sites:
+            return
+        identity = getattr(self, "identity", None) or EnvIdentity()
+        task_id = str(self._task["task_id"])
+
+        def boot() -> list[WebArenaSiteContainer]:
+            booted: list[WebArenaSiteContainer] = []
+            try:
+                with docker_create_slot():
+                    for site in sites:
+                        booted.append(
+                            new_site_container(
+                                site,
+                                task_id=task_id,
+                                identity=identity,
+                                boot_timeout=_SITE_BOOT_TIMEOUT_S,
+                            )
+                        )
+                        booted[-1].start(
+                            acquire_slot=False,
+                            on_started=lambda: self._publish_sites(booted),
+                        )
+            except BaseException:
+                try:
+                    _destroy_all(booted)
+                finally:
+                    self._clear_published_sites(booted)
+                raise
+            return booted
+
+        def _destroy_booted(containers: list[WebArenaSiteContainer]) -> None:
+            try:
+                _destroy_all(containers)
+            finally:
+                self._clear_published_sites(containers)
+
+        boot_cf = _EXECUTOR.submit(boot)
+        try:
+            self._sites = await asyncio.wrap_future(boot_cf)
+        except asyncio.CancelledError:
+            spawn_background_destroy(
+                boot_cf, on_result=_destroy_booted, thread_name="webarena_verified-bg-destroy"
+            )
+            raise
+
+    async def _gitlab_storage_state(
+        self, base_url: str, creds: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Form-login to gitlab, retrying the whole attempt through boot-time failures.
+
+        The sign-in page is retried by ``_goto_until_serving``; the POST itself
+        can also 5xx or leave the form on the sign-in page, which would leave
+        the episode without a session. Each attempt opens a fresh context: the
+        form's CSRF token is bound to its session, so a retry inside the old
+        context would resubmit a spent token. Everything runs inside
+        ``_START_URL_5XX_RETRY_S``; a site still failing after that is a bad
+        boot -> ``CapacityExhausted``. The throwaway context keeps login
+        traffic out of the graded HAR.
+        """
+        from playwright.async_api import Error as PlaywrightError
+
+        deadline = time.monotonic() + _START_URL_5XX_RETRY_S
+        first_delay, max_delay = _START_URL_5XX_BACKOFF_S
+        delay = first_delay
+        last = "no attempt"
+        while True:
+            ctx = await self._browser.new_context()
+            try:
+                page = await ctx.new_page()
+                await _goto_until_serving(
+                    page,
+                    f"{base_url}/users/sign_in",
+                    what="gitlab login page",
+                    retry_s=max(0.0, deadline - time.monotonic()),
+                )
+                await page.get_by_label("Username or email").fill(creds["username"])
+                await page.get_by_label("Password").fill(creds["password"])
+                await page.get_by_role("button", name="Sign in").click()
+                await page.wait_for_load_state("domcontentloaded")
+                settle_deadline = time.monotonic() + _LOGIN_URL_SETTLE_S
+                while _is_sign_in_url(page.url) and time.monotonic() < settle_deadline:
+                    await asyncio.sleep(0.1)
+                if not _is_sign_in_url(page.url):
+                    return await ctx.storage_state()
+                last = f"still on the sign-in page ({page.url})"
+            except PlaywrightError as error:
+                last = f"{type(error).__name__}: {error}"
+            finally:
+                # A wedged context can raise from close(); that must not replace
+                # the attempt's own outcome (same policy as _close_browser).
+                try:
+                    await ctx.close()
+                except Exception:  # noqa: BLE001 - the attempt's outcome must survive
+                    pass
+            if time.monotonic() >= deadline:
+                raise CapacityExhausted.warming(
+                    what=(
+                        f"webarena_verified gitlab login {base_url} failed after "
+                        f"{_START_URL_5XX_RETRY_S:.0f}s (last: {last}); the "
+                        "episode's site container is a bad boot"
+                    ),
+                )
+            await asyncio.sleep(delay)
+            delay = min(delay * 2.0, max_delay)
 
     async def _login(self) -> tuple[dict[str, str], dict[str, Any] | None]:
         """Auto-login headers for header-capable sites; GitLab form login into a storage state.
@@ -503,18 +876,9 @@ class LocalWebArenaVerifiedEnv(LiteBaseEnv):
             if env.get("use_header_login") and site in _AUTO_LOGIN_HEADERS:
                 headers[_AUTO_LOGIN_HEADERS[site]] = f"{creds['username']}:{creds['password']}"
             elif site == "gitlab":
-                ctx = await self._browser.new_context()
-                page = await ctx.new_page()
-                await page.goto(
-                    f"{_site_base_url(self._site_config, site)}/users/sign_in",
-                    timeout=_PAGE_LOAD_TIMEOUT_MS,
+                storage_state = await self._gitlab_storage_state(
+                    _site_base_url(self._site_config, site), creds
                 )
-                await page.get_by_label("Username or email").fill(creds["username"])
-                await page.get_by_label("Password").fill(creds["password"])
-                await page.get_by_role("button", name="Sign in").click()
-                await page.wait_for_load_state("domcontentloaded")
-                storage_state = await ctx.storage_state()
-                await ctx.close()
             elif creds:
                 raise ValueError(
                     f"webarena_verified: no login path for site {site!r} "
@@ -523,8 +887,29 @@ class LocalWebArenaVerifiedEnv(LiteBaseEnv):
         return headers, storage_state
 
     async def close(self) -> None:
-        """Close the browser and delete a temp episode root (``trajectory_dir: ""``)."""
+        """Close the browser, remove the episode's site containers, and delete a temp
+        episode root (``trajectory_dir: ""``)."""
         await self._close_browser()
+        with self._sites_lock:
+            sites = self._sites
+            published = self._published_sites
+        # A boot cancelled before the final assignment may only have published
+        # part of the episode; destroy both views (deduped by name).
+        containers = {c.name: c for c in (*sites, *published)}
+        if containers:
+            await asyncio.get_running_loop().run_in_executor(
+                _EXECUTOR, _destroy_all, list(containers.values())
+            )
+            # Keep reporting the containers while destroy() runs; clear only the
+            # state this close still owns (a concurrent boot may have published a
+            # newer tuple/list).
+            with self._sites_lock:
+                if self._published_sites is published:
+                    self._published_sites = ()
+                if self._sites is sites:
+                    self._sites = []
+                for name in containers:
+                    _EPISODE_CONTAINERS.pop(name, None)
         if self._episode_root is not None and not self._trajectory_dir:
             shutil.rmtree(self._episode_root, ignore_errors=True)
             self._episode_root = None
@@ -762,7 +1147,7 @@ class LocalWebArenaVerifiedEnv(LiteBaseEnv):
             "--output-dir",
             str(self._episode_root),
             "--config",
-            str(_SITE_CONFIG_FILE),
+            str(self._episode_root / _EPISODE_SITE_CONFIG),
         ]
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=_GRADER_TIMEOUT_S)
@@ -1018,9 +1403,33 @@ class LocalWebArenaVerifiedEnv(LiteBaseEnv):
 # ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
-class WebArenaVerifiedServices(EnvServices):
-    """Sites are managed outside CUA-Lite; ``health`` checks this host's side: the
-    catalog, the playwright package, and the official grader."""
+def _require_docker() -> None:
+    """Fail early (and cheaply) when this host cannot run site containers."""
+    if shutil.which("docker") is None:
+        raise EnvDepsMissingError(
+            what="docker CLI not found (needed for per-episode site containers)",
+            install="install the docker CLI and ensure this host can run containers",
+            see=_README,
+        )
+
+
+class WebArenaVerifiedServices(ContainerServices):
+    """Per-episode site containers are reaped by the composed ``ContainerReaper``;
+    ``ensure``/``health`` check this host's side: docker, the catalog, the
+    playwright package, and the official grader."""
+
+    def ensure(self, env_id: str) -> None:
+        _require_docker()
+
+    def reap(
+        self, env_id: str, scope: ServerScope, in_use: set[str], *, boot: bool = False
+    ) -> int:
+        # An episode reports only its first site container as in use; keep the
+        # others of the same episode too.
+        in_use = in_use | {
+            name for primary in in_use for name in _EPISODE_CONTAINERS.get(primary, ())
+        }
+        return super().reap(env_id, scope, in_use, boot=boot)
 
     def health(self, env_id: str) -> None:
         for path in (_TASKS_FILE, _SITE_CONFIG_FILE):
@@ -1051,6 +1460,7 @@ class WebArenaVerifiedServices(EnvServices):
                 ),
                 see=_README,
             )
+        _require_docker()
 
 
 def _register_tasks() -> None:
@@ -1072,4 +1482,4 @@ def _register_tasks() -> None:
 
 _register_tasks()
 register_services(_ENV_ID, WebArenaVerifiedServices())
-register_family(_ENV_ID, BackendFamily.REMOTE)
+register_family(_ENV_ID, BackendFamily.DEDICATED)

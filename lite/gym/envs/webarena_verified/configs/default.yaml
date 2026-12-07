@@ -8,6 +8,12 @@ make_kwargs:
   # Host Playwright Chromium: the headless capture buffer has no pointer, so the
   # env composites the tracked cursor at capture time (same as captcha).
   cursor: true
+  # A two-writable-site episode boots its sites serially under one docker-create
+  # slot: 2 x (<=180 s docker run + <=300 s ready) = 960 s, plus the gitlab
+  # login (<=start_url_5xx_retry_s + 45 s) and up to two start URLs
+  # (2 x (start_url_5xx_retry_s + 45 s)): 1365 s worst case at 90 s. The
+  # framework default (600 s) would cut a legitimate two-site boot.
+  reset_timeout: 1500.0
 
 env_kwargs:
   max_steps: 30
@@ -48,3 +54,14 @@ server_kwargs:
   grader_bin: "webarena-verified"     # official CLI; absolute path if not on PATH
   grader_timeout_s: 300.0
   page_load_timeout_s: 45.0
+  # Per-episode site containers (container.py: shopping, shopping_admin, reddit, gitlab).
+  site_boot_timeout_s: 300.0          # docker run -> the site's ready page answers 200 (cold: gitlab ~30 s)
+  # Right after boot a container can serve 5xx on pages other than its ready page
+  # (gitlab: "GitLab is not responding (502)"): each start URL (and the gitlab
+  # login page) is retried within this window before the episode starts; a site
+  # still down after it is a bad boot -> CapacityExhausted, retried fresh.
+  # Each attempt can take start_url_5xx_retry_s + the 45 s page-load timeout;
+  # with reset_timeout 1500 the two-site worst case (960 + 135 + 2 x 135 =
+  # 1365 s) stays inside it.
+  start_url_5xx_retry_s: 90.0
+  max_workers: 128                    # webarena_verified-exec pool: site container boot / removal

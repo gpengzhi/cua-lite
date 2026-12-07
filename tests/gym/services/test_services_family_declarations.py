@@ -47,7 +47,7 @@ EXPECTED: dict[str, BackendFamily] = {
     "mobilegym": BackendFamily.SINGLETON,
     "browsergym": BackendFamily.SINGLETON,
     "online_mind2web": BackendFamily.SINGLETON,
-    "webarena_verified": BackendFamily.REMOTE,  # sites run outside CUA-Lite
+    "webarena_verified": BackendFamily.DEDICATED,  # writable-site containers per episode
     "webharbor.webvoyager": BackendFamily.SINGLETON,
     "webharbor.v1": BackendFamily.DEDICATED,  # site + browser container pair per episode
     "osworld_g": BackendFamily.PURE,

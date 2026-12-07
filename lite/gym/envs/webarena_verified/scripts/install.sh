@@ -1,25 +1,29 @@
 #!/usr/bin/env bash
-# Bring up the WebArena-Verified sites this env drives. They run outside CUA-Lite
-# (family REMOTE), in containers this script owns: named wav_<site>, labelled
-# cua-lite.webarena_verified=1, published on 127.0.0.1 only. Containers and volumes
-# without that label are never touched; the names also differ from the official CLI's
-# webarena_verified_<site>, which `webarena-verified env start` deletes and recreates.
+# Set up the WebArena-Verified sites this env drives. The four writable sites (shopping,
+# shopping_admin, reddit, gitlab) run as fresh containers per episode, started by the env
+# itself (container.py): this script only puts their images in the docker store. The two
+# read-only sites, wikipedia and map, run shared, in containers this script owns: named
+# wav_<site>, labelled cua-lite.webarena_verified=1, published on 127.0.0.1 only.
+# Containers and volumes without that label are never touched; the names also differ from
+# the official CLI's webarena_verified_<site>, which `webarena-verified env start` deletes
+# and recreates.
 #
 # Usage:
 #   bash lite/gym/envs/webarena_verified/scripts/install.sh            # load + volumes + up
 #   bash lite/gym/envs/webarena_verified/scripts/install.sh <command> [site...]
 #     load      docker load each image from $WAV_DATA/docker/<image>.tar if there, else pull it
+#               (default: all six sites)
 #     volumes   create the map's 9 volumes and fill 6 of them from $WAV_DATA/data (~190 GB;
 #               extraction runs in detached containers, so rerunning keeps waiting)
-#     up        start the sites (default: all) and wait until each answers
-#     recreate  fresh containers, i.e. clean site data (default: the 4 writable sites)
-#     down      remove the containers (default: all); images and volumes stay
-#     status    container state and HTTP status of each site
-# Sites: shopping shopping_admin reddit gitlab wikipedia map. Safe to rerun.
+#     up        start the shared sites (default: both) and wait until each answers
+#     down      remove the shared sites' containers (default: both); images and volumes stay
+#     status    container state and HTTP status of each shared site
+# Sites: shopping shopping_admin reddit gitlab (load only), wikipedia map. Safe to rerun.
 #
 # Env:
-#   WAV_SITE_CONFIG  the WebArena-Verified config.json the env uses (site ports come from
-#                    its URLs; env-ctrl listens on site port + 1) [<env>/.cache/site_config.json]
+#   WAV_SITE_CONFIG  the WebArena-Verified config.json the env uses (shared site ports come
+#                    from its URLs; the map's env-ctrl listens on its port + 1)
+#                    [<env>/.cache/site_config.json]
 #   WAV_DATA         directory with data/ (wikipedia_en_all_maxi_2022-05.zim, and the map's
 #                    osm_tile_server.tar, nominatim_volumes.tar, osrm_routing.tar) and,
 #                    optionally, docker/<image>.tar saved images (/ and : in the name -> _)
@@ -27,12 +31,10 @@
 # Beyond `docker run` of the official images:
 #   - wikipedia: am1n3e/webarena-verified-wikipedia is arm64-only; it wraps kiwix-serve 3.3.0,
 #     which serves the same zim with its --customIndex landing page (wikipedia_index.html)
-#   - gitlab: nginx listens on the external URL's port, so that port is published as is
 #   - map: the volumes are filled with the map image's own tar (numeric owners, as the
 #     official CLI's alpine tar keeps them), which marks each filled volume with a
 #     .cua-lite-filled file; fix_map_site.sh runs on a map container until it marks the
 #     container fixed (supervisord socket, tile timeout, precompressed assets)
-#   - readiness probes send Host: localhost, since Magento redirects any other host
 set -euo pipefail
 
 die() { echo "install.sh: $*" >&2; exit 1; }
@@ -48,7 +50,7 @@ LABEL=cua-lite.webarena_verified
 FILLED_MARK=.cua-lite-filled   # in a map volume: its tar extracted completely
 FIXED_MARK=/etc/cua-lite-map-fixed  # in the map container: fix_map_site.sh completed
 ALL="shopping shopping_admin reddit gitlab wikipedia map"
-WRITABLE="shopping shopping_admin reddit gitlab"
+SHARED="wikipedia map"
 ZIM=wikipedia_en_all_maxi_2022-05.zim
 
 # The official CLI's map volumes (webarena_verified/environments/container/config.py),
@@ -64,10 +66,11 @@ website_db /var/lib/postgresql/14/main
 tiles /data/tiles
 style /data/style"
 
-check_site() {
-    case " $ALL " in *" $1 "*) ;; *) die "unknown site: $1 (sites: $ALL)" ;; esac
+check_site() {  # <site> <allowed sites>
+    case " $2 " in *" $1 "*) ;; *) die "$cmd takes these sites: $2 (got: $1)" ;; esac
 }
 
+# The per-episode sites' images must match SITE_IMAGES in ../container.py.
 image() {
     case $1 in
         wikipedia) echo ghcr.io/kiwix/kiwix-serve:3.3.0 ;;
@@ -92,20 +95,8 @@ print(url.port or 80)
 EOF
 }
 
-# A page that answers 200 once the site is up (/admin also proves the admin base URL;
-# reddit's /login redirects a client without cookies).
-ready_path() {
-    case $1 in
-        shopping) echo /customer/account/login ;;
-        shopping_admin) echo /admin ;;
-        gitlab) echo /users/sign_in ;;
-        *) echo / ;;
-    esac
-}
-
 ready_timeout() {
     case $1 in
-        gitlab) echo 1200 ;;
         map) echo 900 ;;
         *) echo 600 ;;
     esac
@@ -119,9 +110,9 @@ owned() {
 
 running() { [ "$(docker container inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = true ]; }
 
-http_code() {  # <port> <site>
+http_code() {  # <port>
     curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 10 \
-        "http://localhost:$1$(ready_path "$2")" || true
+        "http://localhost:$1/" || true
 }
 
 wait_ready() {
@@ -129,7 +120,7 @@ wait_ready() {
     p=$(port "$site")
     limit=$(ready_timeout "$site")
     while :; do
-        code=$(http_code "$p" "$site")
+        code=$(http_code "$p")
         if [ "$code" = 200 ]; then
             echo "$site: ready on http://localhost:$p after $((SECONDS - start)) s"
             return
@@ -197,10 +188,6 @@ run_site() {
                 -v "$SCRIPTS/wikipedia_index.html:/srv/index.html:ro"
                 "$(image wikipedia)" --customIndex=/srv/index.html "$ZIM")
             ;;
-        gitlab)
-            args+=(-p "127.0.0.1:$p:$p" -p "127.0.0.1:$((p + 1)):8877"
-                -e "WA_ENV_CTRL_EXTERNAL_SITE_URL=http://localhost:$p" "$(image gitlab)")
-            ;;
         map)
             map_volumes_filled
             while read -r name mount _; do
@@ -208,10 +195,6 @@ run_site() {
             done <<<"$MAP_VOLUMES"
             args+=(-p "127.0.0.1:$p:8080" -p "127.0.0.1:$((p + 1)):8877"
                 -e "WA_ENV_CTRL_EXTERNAL_SITE_URL=http://localhost:$p" "$(image map)")
-            ;;
-        *)
-            args+=(-p "127.0.0.1:$p:80" -p "127.0.0.1:$((p + 1)):8877"
-                -e "WA_ENV_CTRL_EXTERNAL_SITE_URL=http://localhost:$p" "$(image "$site")")
             ;;
     esac
     docker run "${args[@]}" >/dev/null
@@ -275,7 +258,7 @@ cmd_volumes() {
         job=wav_fill_$name
         if filled "$vol"; then
             # a fill that finished while this script was not waiting leaves its container
-            if exists "$job" && ! running "$job"; then docker rm "$job" >/dev/null; fi
+            if exists "$job" && ! running "$job"; then docker rm -f -v "$job" >/dev/null; fi
             echo "$vol: filled"
             continue
         fi
@@ -304,10 +287,10 @@ cmd_volumes() {
         code=$(docker wait "$job")
         if [ "$code" != 0 ]; then
             docker logs --tail 20 "$job" >&2 || true
-            docker rm "$job" >/dev/null
+            docker rm -f -v "$job" >/dev/null
             die "$vol: tar exited $code; docker volume rm $vol, then rerun"
         fi
-        docker rm "$job" >/dev/null
+        docker rm -f -v "$job" >/dev/null
         echo "$vol: filled"
     done
 }
@@ -318,32 +301,33 @@ cmd_status() {
     for site in "$@"; do
         p=$(port "$site")
         state=$(docker container inspect -f '{{.State.Status}}' "wav_$site" 2>/dev/null || echo absent)
-        printf '%-15s %-10s %-5s %s\n' "$site" "$state" "$(http_code "$p" "$site")" \
-            "http://localhost:$p$(ready_path "$site")"
+        printf '%-15s %-10s %-5s %s\n' "$site" "$state" "$(http_code "$p")" "http://localhost:$p/"
     done
 }
 
 cmd=${1:-all}
 shift || true
-for site in "$@"; do check_site "$site"; done
-# No site given: all of them, or for recreate the writable ones.
-if [ $# -eq 0 ]; then
-    # shellcheck disable=SC2086  # word lists
-    if [ "$cmd" = recreate ]; then set -- $WRITABLE; else set -- $ALL; fi
-fi
+case $cmd in
+    all|load) sites=$ALL ;;
+    *) sites=$SHARED ;;
+esac
+for site in "$@"; do check_site "$site" "$sites"; done
+# No site given: every site the command takes.
+# shellcheck disable=SC2086  # word list
+[ $# -gt 0 ] || set -- $sites
 case $cmd in
     all)
         cmd_load "$@"
-        case " $* " in *" map "*) cmd_volumes ;; esac
-        start_sites "$@"
+        shared=()
+        for site in "$@"; do
+            case " $SHARED " in *" $site "*) shared+=("$site") ;; esac
+        done
+        case " ${shared[*]} " in *" map "*) cmd_volumes ;; esac
+        [ "${#shared[@]}" -eq 0 ] || start_sites "${shared[@]}"
         ;;
     load) cmd_load "$@" ;;
     volumes) cmd_volumes ;;
     up) start_sites "$@" ;;
-    recreate)
-        remove_sites "$@"
-        start_sites "$@"
-        ;;
     down) remove_sites "$@" ;;
     status) cmd_status "$@" ;;
     *) awk 'NR > 1 && /^#/ {sub(/^# ?/, ""); print; next} NR > 1 {exit}' "$0" >&2; exit 2 ;;
