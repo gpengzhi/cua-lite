@@ -97,6 +97,16 @@ LOCAL_AGENTS: dict[str, dict] = {
     # default in this checkpoint (``reasoning_effort`` defaults to ``xhigh``),
     # so pin it off for the eval matrix as with Qwen3.5.
     "Qwen/Qwen3.8-27B": {"agent_id": "qwen3_8", **_NO_THINK, **_tp(2)},
+    # Qwen4-35B-A3B — hybrid GDN + QSA MoE architecture (``model_type:
+    # "qwen4_moe"``) with its own tiktoken tokenizer, but the same XML
+    # ``<tool_call>`` / ``<think>`` wire as Qwen3.8, so it rides the qwen3_8
+    # adapter family (expanded desktop enum, Qwen3.5 mobile surface). Qwen4
+    # marks ``<tool_call>`` / ``<think>`` / ``</think>`` as special tokens, so
+    # the eval configs set ``sampling_kwargs.skip_special_tokens=false``;
+    # SGLang's /generate would otherwise drop the tool-call markup. The SGLang
+    # build pinned in this repo cannot load ``qwen4_moe``; start a
+    # Qwen4-capable server and connect rollout with ``--sglang-server-url``.
+    "Qwen/Qwen4-35B-A3B": {"agent_id": "qwen3_8", **_tp(2)},
     # Holo4 uses Qwen's XML tool-call wire format with its own flat desktop and
     # mobile tool vocabulary. Native thinking stays enabled and replays across
     # turns: the agent renders history with ``preserve_thinking=True``.

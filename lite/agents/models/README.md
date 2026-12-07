@@ -133,7 +133,7 @@ their registry key is present.
   Files: `agent.py`, `adapter.py`, `action_space.py`, `protocol.py`.
 
 - `qwen3_8`
-  ID: `Qwen/Qwen3.8-27B`.
+  IDs: `Qwen/Qwen3.8-27B`, `Qwen/Qwen4-35B-A3B`.
   Surfaces: desktop/browser/mobile `use`, `grounding.action`, `grounding.point`,
   plus adapter rows for `understanding` and `grounding.bbox`.
   Files: `agent.py`, `adapter.py`, `action_space.py`.
@@ -141,6 +141,14 @@ their registry key is present.
   stack is inherited; the family delta is the expanded desktop `computer_use`
   enum (19 values, `call_user` replacing `answer`) that OSWorld's
   `mm_agents/qwen` harness declares. Mobile keeps the Qwen3.5 surface.
+  Qwen4-35B-A3B has a new hybrid GDN + QSA MoE architecture and its own
+  tiktoken tokenizer, but the same XML `<tool_call>` / `<think>` wire, so it
+  also rides this family. Its eval configs must set
+  `sampling_kwargs.skip_special_tokens=false`: Qwen4 marks `<tool_call>`,
+  `<think>` and `</think>` as special tokens, and SGLang drops them by
+  default. The SGLang build pinned in this repo cannot load `qwen4_moe`;
+  serve Qwen4 with a Qwen4-capable SGLang and connect rollout with
+  `--sglang-server-url`.
 
 - `openmobile_2`
   IDs: `OpenMobile-2/OpenMobile-2-{9B,27B}`.

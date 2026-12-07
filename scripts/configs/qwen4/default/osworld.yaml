@@ -1,0 +1,34 @@
+# Qwen4-35B-A3B rollout eval on OSWorld.
+#
+# Qwen4 speaks the same XML tool-call / <think> wire as Qwen3.8, so this row
+# rides the qwen3_8 family: expanded desktop computer_use enum (19 values,
+# call_user replacing answer), Qwen3_5 history protocol, Qwen3.8 response
+# format. Qwen4 thinks by default at reasoning_effort=high and the Qwen4
+# template preserves prior thinking across turns.
+#
+# skip_special_tokens must stay false. Qwen4 marks <tool_call>, <think> and
+# </think> as special tokens (Qwen3.5/3.8 mark them non-special). SGLang's
+# /generate drops special tokens by default, so omitting this flag silently
+# erases every tool call while the rest of the reply still looks normal.
+#
+# Serving: the SGLang build pinned in this repo cannot load qwen4_moe. Start
+# a Qwen4-capable SGLang server separately and pass --sglang-server-url plus
+# --model-path <local checkpoint> to rollout.py.
+#
+# temperature 0.0 keeps this row comparable with the existing Qwen3.x eval
+# matrix. The Qwen4 model card recommends 1.0 / top_p 0.95 / top_k 20 for
+# thinking mode; override with --sampling-kwargs for that setting.
+
+agent_id: "qwen3_8"
+agent_kwargs:
+  enable_thinking: true
+  sampling_kwargs:  # only honored by rollout.py; RL sets sampling via the trainer
+    temperature: 0.0
+    max_new_tokens: 8192
+    skip_special_tokens: false
+
+env_id: "osworld"
+env_kwargs:
+  max_steps: 30
+  loop_detect: 5
+  extra_tools: ["terminate"]
