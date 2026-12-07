@@ -81,6 +81,26 @@ EXEMPT: dict[str, str] = {
     "lite/agents/models/qwen3_8/action_space.py::Qwen3_8MobileGroundingPointActionSpace": (
         "Mobile counterpart of the above, for the qwen3_8@mobile@point key."
     ),
+    "lite/agents/models/qwen4/action_space.py::Qwen4DesktopActionSpace": (
+        "Qwen4 renders the same expanded desktop enum as Qwen3.8, so there is no "
+        "action-space delta to project. The class exists to own the "
+        "qwen4@(desktop|browser) key: the family cannot fold it into the parent's "
+        "regex without putting Qwen3.8's name on a Qwen4 registry row, and its "
+        "adapters bind this class so a future Qwen4 delta lands without touching "
+        "the adapter."
+    ),
+    "lite/agents/models/qwen4/action_space.py::Qwen4MobileActionSpace": (
+        "Mobile counterpart of the above, for the qwen4@mobile key. Qwen4 keeps "
+        "the Qwen3.5 mobile surface unchanged."
+    ),
+    "lite/agents/models/qwen4/action_space.py::Qwen4DesktopGroundingPointActionSpace": (
+        "A grounding surface exposes one click action, which the expanded enum "
+        "does not change. The class exists to own the "
+        "qwen4@(desktop|browser)@point key so the qwen4 grounding adapter resolves."
+    ),
+    "lite/agents/models/qwen4/action_space.py::Qwen4MobileGroundingPointActionSpace": (
+        "Mobile counterpart of the above, for the qwen4@mobile@point key."
+    ),
 }
 
 

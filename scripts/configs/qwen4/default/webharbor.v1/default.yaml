@@ -1,0 +1,29 @@
+# Qwen4-35B-A3B rollout eval on WebHarbor v1.
+# 3,518 tasks on 153 local site mirrors (one fresh site container per episode),
+# graded by each task's own verifier. Pick a subset with --filter, e.g.
+#   --splits eval --filter "lambda m: 'test' in m.others['subsets']"
+#
+# Rides the qwen4 family: coordinate computer_use tools, screenshot-only
+# observation (the env disables model-visible URL/title/DOM page context).
+# skip_special_tokens must stay false -- Qwen4 marks <tool_call>, <think> and
+# </think> as special tokens, so SGLang's default erases the tool-call markup.
+# temperature 0.0 matches the Qwen3.x rows; override with --sampling-kwargs.
+# Serving is external: see lite/agents/models/README.md.
+#
+# No terminate: response weakly dominates it on every task
+# (see _has_answer_gated_eval in tests/scripts/test_rollout_configs.py), and an
+# OSWorld-style terminate(status=success) would leave the answer unsubmitted.
+# A task that cannot be done is answered honestly via response.
+
+agent_id: "qwen4"
+agent_kwargs:
+  enable_thinking: true
+  sampling_kwargs:  # only honored by rollout.py; RL sets sampling via the trainer
+    temperature: 0.0
+    max_new_tokens: 8192
+    skip_special_tokens: false
+
+env_id: "webharbor.v1"
+env_kwargs:
+  include_page_context_text: false
+  extra_tools: ["back", "response"]

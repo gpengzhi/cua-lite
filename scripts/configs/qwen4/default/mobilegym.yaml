@@ -1,0 +1,22 @@
+# Qwen4-35B-A3B rollout eval on MobileGym.
+# 416 parameterized tasks across 24 launchable apps, deterministic state-diff
+# judges.
+#
+# Rides the qwen4 family: mobile surface, Qwen3_5 rolling-window + image-fold.
+# skip_special_tokens must stay false -- Qwen4 marks <tool_call>, <think> and
+# </think> as special tokens, so SGLang's default erases the tool-call markup.
+# temperature 0.0 matches the Qwen3.x rows; override with --sampling-kwargs.
+# Serving is external: see lite/agents/models/README.md.
+
+agent_id: "qwen4"
+agent_kwargs:
+  enable_thinking: true
+  sampling_kwargs:  # only honored by rollout.py; RL sets sampling via the trainer
+    temperature: 0.0
+    max_new_tokens: 8192
+    skip_special_tokens: false
+
+env_id: "mobilegym"
+env_kwargs:
+  loop_detect: 5
+  extra_tools: ["open_app", "response", "terminate"]

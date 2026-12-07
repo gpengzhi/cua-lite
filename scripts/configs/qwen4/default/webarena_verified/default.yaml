@@ -1,0 +1,47 @@
+# Qwen4-35B-A3B rollout eval on WebArena-Verified (812 tasks, official grader).
+# OSWorld-style harness: the unchanged qwen3_8 computer_use system prompt and the
+# full GUI enum (env valid_actions: null), screenshots at 1920x1080 in [0,1000]
+# coordinates. The task text is the official WebArena-Verified per-site prompt;
+# the env scores the final response JSON with `webarena-verified eval-tasks`.
+#
+# skip_special_tokens must stay false -- Qwen4 marks <tool_call>, <think> and
+# </think> as special tokens, so SGLang's default erases the tool-call markup.
+# temperature 0.0 matches the Qwen3.x rows; override with --sampling-kwargs.
+# Serving is external: see lite/agents/models/README.md.
+#
+# Sibling row not shipped here: qwen3_8/default/webarena_verified/dom.yaml is the
+# element-index surface of the in-house agent script; this row is the coordinate
+# surface the family's use adapter binds by default.
+
+agent_id: "qwen4"
+agent_kwargs:
+  enable_thinking: true
+  sampling_kwargs:  # only honored by rollout.py; RL sets sampling via the trainer
+    temperature: 0.0
+    max_new_tokens: 8192
+    skip_special_tokens: false
+
+env_id: "webarena_verified"
+env_kwargs:
+  # Browser chrome is not in the screenshot (page-only capture), so URL / tab
+  # changes go through the nav + tab tools; the step result text lists open tabs.
+  # The final response JSON arrives as call_user(text) (-> response); a bare
+  # no-tool-call reply is also accepted. `terminate` stays enabled because it is
+  # how the model stops (without it the model loops on screenshot after
+  # finishing); it carries no text, so the env answers the first bare terminate
+  # with a request for the response JSON and only a second terminate ends the
+  # episode unanswered.
+  #
+  # Naming the submit action turns the finish into an explicit tool call rather
+  # than a bare no-tool-call reply the model may never emit.
+  instruction_suffix: >-
+    ## How to submit
+
+    As soon as the objective is achieved (or you determine it cannot be),
+    stop interacting with the page and call `computer_use` with
+    `action="call_user"`, putting ONLY the final response JSON described above
+    in its `text` argument. Emit no prose, no explanation and no markdown
+    around that JSON: the `text` argument is read verbatim as the final
+    response JSON. This is the only way to finish the task: it is required for
+    RETRIEVE, MUTATE and NAVIGATE tasks alike.
+  extra_tools: ["goto", "back", "forward", "new_tab", "switch_tab", "close_tab", "response", "terminate"]

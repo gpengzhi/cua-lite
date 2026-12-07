@@ -93,7 +93,7 @@ result is a LiteRLSample:
 > **Gemini** `gemini-3.6-flash` · `gemini-3.5-flash` · `gemini-3.5-flash-lite`
 > **Qwen3-VL** `Qwen/Qwen3-VL-{2B,4B,8B,32B}-{Instruct,Thinking}`
 > **Qwen2.5-VL** `Qwen/Qwen2.5-VL-{3B,7B}-Instruct` &nbsp;·&nbsp; **Qwen3.5** `Qwen/Qwen3.5-{2B,4B,9B,27B}`
-> **Qwen3.8** `Qwen/Qwen3.8-27B`
+> **Qwen3.8** `Qwen/Qwen3.8-27B` &nbsp;·&nbsp; **Qwen4** `Qwen/Qwen4-35B-A3B`
 > **UI-TARS** `ByteDance-Seed/UI-TARS-7B-DPO` · `ByteDance-Seed/UI-TARS-1.5-7B`
 > **Fara** `microsoft/Fara-7B` · `microsoft/Fara1.5-{4B,9B,27B}` &nbsp;·&nbsp; **EvoCUA** `meituan/EvoCUA-8B-20260105`
 > **MAI-UI** `Tongyi-MAI/MAI-UI-{2B,8B}` &nbsp;·&nbsp; **GELab** `stepfun-ai/GELab-Zero-4B-preview`
@@ -103,7 +103,7 @@ result is a LiteRLSample:
 
 > 🖱️ **ScreenSpot-Pro** `screenspot_pro` · **OSWorld-G** `osworld_g`
 > 🖥️ **OSWorld** `osworld` · **OSWorld-2** `osworld_2` · **WindowsAgentArena** `waa` · **CUABench** `cua.bench.local.{basic,kicad,workflows}` · **Lite.OSWorld** `lite.osworld` · **Lite.CUAGym** `lite.cuagym` · **Lite.CUAWorld** `lite.cuaworld.<app>` · **Lite.ScaleCUA** `lite.scalecua` · **Lite.Demo** `lite.demo`
-> 🌐 **WebArena** `browsergym.webarena` · **VisualWebArena** `browsergym.visualwebarena` · **MiniWoB** `browsergym.miniwob` · **WebVoyager** `webharbor.webvoyager` · **WebHarbor v1** `webharbor.v1` · **Online-Mind2Web** `online_mind2web` · **WebGym** `webgym` · **CAPTCHA** `captcha`
+> 🌐 **WebArena** `browsergym.webarena` · **WebArena-Verified** `webarena_verified` · **VisualWebArena** `browsergym.visualwebarena` · **MiniWoB** `browsergym.miniwob` · **WebVoyager** `webharbor.webvoyager` · **WebHarbor v1** `webharbor.v1` · **Online-Mind2Web** `online_mind2web` · **WebGym** `webgym` · **CAPTCHA** `captcha`
 > 📱 **AndroidWorld** `androidworld` · **AndroidLab** `androidlab` · **MobileWorld** `mobileworld` · **MobileGym** `mobilegym`
 
 `lite.cuaworld` expands per application (`lite.cuaworld.blender3d`, `.qgis`, `.vscode`, … 40 in total) — list them at runtime with `gym.registry.registered_env_ids()`.

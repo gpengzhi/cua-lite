@@ -775,6 +775,9 @@ _EXPECTED_OPEN_APP_CONFIGS = {
     "scripts/configs/qwen3_8/default/mobilegym.yaml",
     "scripts/configs/qwen3_5/default/mobileworld.yaml",
     "scripts/configs/qwen3_8/default/mobileworld.yaml",
+    "scripts/configs/qwen4/default/androidworld.yaml",
+    "scripts/configs/qwen4/default/mobilegym.yaml",
+    "scripts/configs/qwen4/default/mobileworld.yaml",
     "scripts/configs/qwen3_vl/compact/androidworld.yaml",
     "scripts/configs/qwen3_vl/compact/mobilegym.yaml",
     "scripts/configs/qwen3_vl/default/androidlab.yaml",
@@ -854,6 +857,7 @@ _EXPECTED_ASK_USER_CONFIGS = {
     "scripts/configs/holo4/default/mobileworld.yaml",
     "scripts/configs/qwen3_5/default/mobileworld.yaml",
     "scripts/configs/qwen3_8/default/mobileworld.yaml",
+    "scripts/configs/qwen4/default/mobileworld.yaml",
     "scripts/configs/qwen3_vl/default/mobileworld.yaml",
 }
 
@@ -920,6 +924,8 @@ _EXPECTED_NAV_CONFIGS = {
     "scripts/configs/qwen3_8/default/online_mind2web.yaml",
     "scripts/configs/qwen3_8/default/webarena_verified/default.yaml",
     "scripts/configs/qwen3_8/default/webarena_verified/dom.yaml",
+    "scripts/configs/qwen4/default/webarena_verified/default.yaml",
+    "scripts/configs/qwen4/default/webharbor.v1/default.yaml",
     "scripts/configs/qwen3_5/default/webgym.yaml",
     "scripts/configs/qwen3_8/default/webgym.yaml",
     "scripts/configs/qwen3_5/default/webharbor.webvoyager/default.yaml",
@@ -1017,6 +1023,8 @@ _EXPECTED_RESPONSE_CONFIGS = {
     "scripts/configs/qwen3_8/default/online_mind2web.yaml",
     "scripts/configs/qwen3_8/default/webarena_verified/default.yaml",
     "scripts/configs/qwen3_8/default/webarena_verified/dom.yaml",
+    "scripts/configs/qwen4/default/webarena_verified/default.yaml",
+    "scripts/configs/qwen4/default/webharbor.v1/default.yaml",
     "scripts/configs/qwen3_5/default/webgym.yaml",
     "scripts/configs/qwen3_8/default/webgym.yaml",
     "scripts/configs/qwen3_5/default/webharbor.webvoyager/default.yaml",
@@ -1052,6 +1060,10 @@ _EXPECTED_RESPONSE_CONFIGS = {
     "scripts/configs/qwen3_8/default/browsergym.webarena/text_only.yaml",
     "scripts/configs/qwen3_8/default/mobilegym.yaml",
     "scripts/configs/qwen3_8/default/mobileworld.yaml",
+    "scripts/configs/qwen4/default/androidworld.yaml",
+    "scripts/configs/qwen4/default/lite.osworld.yaml",
+    "scripts/configs/qwen4/default/mobilegym.yaml",
+    "scripts/configs/qwen4/default/mobileworld.yaml",
 } | (_BROWSERGYM_RESPONSE_TERMINATE_NAV_CONFIGS | _MOBILE_ANSWER_FINISH_CONFIGS
      | _BROWSERGYM_BID_RESPONSE_TERMINATE_CONFIGS | _DESKTOP_USE_RECIPE_CONFIGS
      | _MOBILE_USE_RECIPE_CONFIGS)
@@ -1068,6 +1080,8 @@ _EXPECTED_TERMINATE_CONFIGS = {
     "scripts/configs/qwen3_5/default/online_mind2web.yaml",
     "scripts/configs/qwen3_8/default/online_mind2web.yaml",
     "scripts/configs/qwen3_8/default/webarena_verified/default.yaml",
+    "scripts/configs/qwen4/default/osworld_2.yaml",
+    "scripts/configs/qwen4/default/webarena_verified/default.yaml",
     "scripts/configs/qwen3_vl/default/online_mind2web.yaml",
     "scripts/configs/fara/default/browsergym.miniwob/default.yaml",
     "scripts/configs/fara/default/browsergym.visualwebarena/goal_image.yaml",
@@ -1141,6 +1155,11 @@ _EXPECTED_TERMINATE_CONFIGS = {
     "scripts/configs/qwen3_8/default/browsergym.webarena/text_only.yaml",
     "scripts/configs/qwen3_8/default/mobilegym.yaml",
     "scripts/configs/qwen3_8/default/mobileworld.yaml",
+    "scripts/configs/qwen4/default/androidworld.yaml",
+    "scripts/configs/qwen4/default/lite.osworld.yaml",
+    "scripts/configs/qwen4/default/mobilegym.yaml",
+    "scripts/configs/qwen4/default/mobileworld.yaml",
+    "scripts/configs/qwen4/default/osworld.yaml",
 } | (_BROWSERGYM_RESPONSE_TERMINATE_NAV_CONFIGS | _MOBILE_ANSWER_FINISH_CONFIGS
      | _BROWSERGYM_BID_RESPONSE_TERMINATE_CONFIGS | _DESKTOP_USE_RECIPE_CONFIGS
      | _MOBILE_USE_RECIPE_CONFIGS)

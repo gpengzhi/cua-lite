@@ -97,6 +97,21 @@ LOCAL_AGENTS: dict[str, dict] = {
     # default in this checkpoint (``reasoning_effort`` defaults to ``xhigh``),
     # so pin it off for the eval matrix as with Qwen3.5.
     "Qwen/Qwen3.8-27B": {"agent_id": "qwen3_8", **_NO_THINK, **_tp(2)},
+    # Qwen4-35B-A3B — hybrid GDN + QSA MoE architecture (``model_type:
+    # "qwen4_moe"``) with its own tiktoken tokenizer. Its ``qwen4`` family
+    # subclasses the qwen3_8 classes, because both render the same XML
+    # ``<tool_call>`` / ``<think>`` wire (expanded desktop enum, Qwen3.5
+    # mobile surface); the separate family names the checkpoint's own family
+    # in ``--agent-id`` and the eval matrix. Unlike the Qwen3.8 row above this
+    # one is NOT paired with ``_NO_THINK``: its eval configs turn thinking on
+    # explicitly and ride the checkpoint's default ``reasoning_effort``. Qwen4
+    # marks ``<tool_call>`` / ``<think>`` / ``</think>`` as special tokens, so
+    # those configs set ``sampling_kwargs.skip_special_tokens=false``; SGLang's
+    # /generate would otherwise drop the tool-call markup. The SGLang build
+    # pinned in this repo cannot load ``qwen4_moe``; start a Qwen4-capable
+    # server and connect rollout with ``--sglang-server-url``. ``tp_size: 4``
+    # pins the only measured deployment (113.6 GB of BF16 weights).
+    "Qwen/Qwen4-35B-A3B": {"agent_id": "qwen4", **_tp(4)},
     # Holo4 uses Qwen's XML tool-call wire format with its own flat desktop and
     # mobile tool vocabulary. Native thinking stays enabled and replays across
     # turns: the agent renders history with ``preserve_thinking=True``.

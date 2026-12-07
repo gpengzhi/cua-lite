@@ -142,6 +142,25 @@ their registry key is present.
   enum (19 values, `call_user` replacing `answer`) that OSWorld's
   `mm_agents/qwen` harness declares. Mobile keeps the Qwen3.5 surface.
 
+- `qwen4`
+  ID: `Qwen/Qwen4-35B-A3B`.
+  Surfaces: same rows as `qwen3_8`.
+  Files: `agent.py`, `adapter.py`, `action_space.py`.
+  New hybrid GDN + QSA MoE architecture and its own tiktoken tokenizer, but
+  the same XML `<tool_call>` / `<think>` wire as Qwen3.8, so every adapter and
+  agent here is the `qwen3_8` class of the same surface with the registry key
+  renamed; request building, history, and parsing are inherited unchanged. The
+  family exists so `--agent-id` and the eval matrix name the checkpoint's own
+  family. Its eval configs must set
+  `sampling_kwargs.skip_special_tokens=false`: Qwen4 marks `<tool_call>`,
+  `<think>` and `</think>` as special tokens, and SGLang drops them by
+  default. Thinking is on by default at `reasoning_effort="high"` with
+  `preserve_thinking=True`; `build_generation_prompt` forwards only
+  `enable_thinking`, so the effort level comes from the checkpoint and cannot
+  be pinned from a config. The SGLang build pinned in this repo cannot load
+  `qwen4_moe`; serve Qwen4 with a Qwen4-capable SGLang and connect rollout
+  with `--sglang-server-url`.
+
 - `openmobile_2`
   IDs: `OpenMobile-2/OpenMobile-2-{9B,27B}`.
   Surface: mobile `use`.

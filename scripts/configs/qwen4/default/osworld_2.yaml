@@ -1,0 +1,23 @@
+# Qwen4-35B-A3B rollout eval on OSWorld-V2 (osworld_2).
+#
+# Mirrors qwen4/default/osworld.yaml (v1) but with the OFFICIAL V2 step budget:
+# V2 tasks are capability-graded and cross-source, so they need far longer
+# trajectories than v1's 30 steps.
+# skip_special_tokens must stay false -- Qwen4 marks <tool_call>, <think> and
+# </think> as special tokens, so SGLang's default erases the tool-call markup.
+# temperature 0.0 matches the Qwen3.x rows; override with --sampling-kwargs.
+# Serving is external: see lite/agents/models/README.md.
+
+agent_id: "qwen4"
+agent_kwargs:
+  enable_thinking: true
+  sampling_kwargs:  # only honored by rollout.py; RL sets sampling via the trainer
+    temperature: 0.0
+    max_new_tokens: 8192
+    skip_special_tokens: false
+
+env_id: "osworld_2"
+env_kwargs:
+  max_steps: 200   # OSWorld-V2 official run value (V2 tasks need far longer trajectories than v1's 30)
+  loop_detect: 5   # a make/wrapper knob (LoopDetectWrapper), NOT an OSWorldV2Env.__init__ param
+  extra_tools: ["terminate"]
