@@ -390,6 +390,7 @@ async def _run_task(
                 step_idx=env_step_idx,
                 prompt_messages=_redacted_messages(agent.last_messages or []),
                 response=response,
+                reasoning=agent.last_reasoning,
                 actions=step.actions,
                 step_result=step.result,
                 predict_duration=predict_duration,

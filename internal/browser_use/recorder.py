@@ -46,6 +46,7 @@ class MiCUAWebTrajectoryRecorder:
         step_idx: int,
         prompt_messages: list[dict[str, Any]],
         response: str,
+        reasoning: str = "",
         actions: list[dict[str, Any]],
         step_result: Any,
         predict_duration: float,
@@ -60,6 +61,8 @@ class MiCUAWebTrajectoryRecorder:
                 text=response,
             ),
         }
+        if reasoning:
+            assistant["reasoning_content"] = reasoning
         self.sample.messages.append(assistant)
         rl_step = LiteRLStep(
             prompt=json.dumps(
